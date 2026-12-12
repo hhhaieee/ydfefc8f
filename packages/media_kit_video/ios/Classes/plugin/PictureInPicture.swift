@@ -74,11 +74,9 @@ final class PictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
       name: UIApplication.didBecomeActiveNotification,
       object: nil
     )
-    // 其他 App 抢占音频（播放别的软件）打断画中画时，系统会暂停本播放器，
-    // 但画中画的播放/暂停按钮图标取自 self.playing，而它只在 Dart 的 update()
-    // 里刷新。切到后台期间 Dart 的同步链路可能滞后或不到达，按钮就停留在
-    // 「暂停」（陈旧的播放态）：用户点它只会发 pause（此时 mpv 已暂停，无动作），
-    // 要点两下才能播放。原生层直接感知中断，立刻把按钮刷成「播放」，点一下即恢复。
+    // 其他 App 抢占音频打断画中画时，原生直接感知中断：一方面把按钮刷成
+    // 「播放」，另一方面下发明确 pause 让 Dart 真正暂停 mpv，避免停留在
+    // 「state.playing=true 但音频已停」的假播放态。见 audioSessionInterrupted。
     NotificationCenter.default.addObserver(
       self,
       selector: #selector(audioSessionInterrupted(_:)),
@@ -139,10 +137,16 @@ final class PictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
     attachLayer()
   }
 
-  /// 其他 App 抢占音频打断画中画：立即把画中画的播放状态同步为暂停并刷新控件，
-  /// 使按钮显示「播放」而非陈旧的「暂停」，用户点一下即可恢复播放。
-  /// 不在此处 deactivate 音频会话——解绑/恢复由 AppDelegate 的统一中断处理负责，
-  /// 这里只纠正画中画自己的按钮状态，避免与全局媒体控制逻辑重复或冲突。
+  /// 其他 App 抢占音频打断画中画：只刷图标不够——那会让 mpv 停在「假播放态」
+  /// （state.playing 仍为 true，但音频输出已被系统停掉），用户点播放时幂等
+  /// play() 不会重建音频链路，才需要 pause→seek→play 那套 hack 补救。
+  /// 根治：打断时下发明确 pause 让 Dart 真正暂停 mpv，使底层状态与图标一致；
+  /// 用户点播放时 setPlaying(true) 会先 setActive(true) 抢回被 deactivate 的
+  /// 音频会话，再一次 play() 即可真正出声。
+  /// 不在此处 deactivate 音频会话——会话的解绑/恢复由 AppDelegate 统一处理，
+  /// AppDelegate 那套中断处理被 targets 门控（仅后台播放开启时生效），画中画
+  /// 场景不一定覆盖，所以这里补一条画中画专用的 pause，两条链路都收敛到暂停，
+  /// 幂等不冲突。
   @objc private func audioSessionInterrupted(_ note: Notification) {
     guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
           let type = AVAudioSession.InterruptionType(rawValue: raw),
@@ -150,6 +154,7 @@ final class PictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
     guard selectedHandle != nil, playing else { return }
     playing = false
     controller.invalidatePlaybackState()
+    channel.invokeMethod("pictureInPictureAction", arguments: ["action": "pause"])
   }
 
   func update(

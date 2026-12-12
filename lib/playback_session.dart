@@ -1595,23 +1595,12 @@ class PlaybackSession extends ChangeNotifier {
       return;
     }
     if (explicit && target) {
-      // 画中画点「播放」明确意图。音频被其他 App 打断后，mpv 常处于「假播放」：
-      // state.playing 仍为 true 但音频输出已停。此时幂等 play() 不会重建音频链路，
-      // 表现为「图标变了但没声音」，必须像用户手动那样 pause→play 一次才真正出声。
-      // 用 pause()→play() 序列在同一处完成，一次点按即可恢复，无需再点暂停/播放。
+      // 画中画点「播放」明确意图。打断时原生层（PictureInPicture.audioSessionInterrupted）
+      // 已下发明确 pause 让 mpv 真正暂停，底层不再是 state.playing=true 但音频已停的
+      // 「假播放态」；setPlaying(true) 又会先 setActive(true) 抢回被 deactivate 的会话。
+      // 因此幂等 play() 就能真正出声，一次点按即恢复。
       _staleAudio = false;
-      final position = player.state.position;
-      final hasPosition = player.state.duration > Duration.zero && position > Duration.zero;
-      unawaited(() async {
-        try {
-          // 先真正停掉，留极短间隔让 mpv 释放音频设备，再恢复重建音频链路。
-          // 间隔模拟用户手动「暂停→播放」的反应时间，太短可能重建不彻底。
-          await player.pause();
-          await Future<void>.delayed(const Duration(milliseconds: 120));
-          if (hasPosition) await player.seek(position);
-          await player.play();
-        } catch (_) {}
-      }());
+      unawaited(player.play());
     } else if (explicit) {
       // 画中画点「暂停」：明确暂停即可，幂等。
       unawaited(player.pause());
