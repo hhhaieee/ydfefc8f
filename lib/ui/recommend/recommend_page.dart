@@ -213,6 +213,9 @@ class _RecommendPageState extends State<RecommendPage> {
   String? _error;
   int _generation = 0;
   int _current = 0;
+  // B1 首次预热的错峰定时器：首屏数据就绪后延迟到首集起播、带宽空闲再预热元数据，
+  // 避免与首集 resolve 抢站源请求通道而拖慢起播。换源/刷新/dispose 时取消。
+  Timer? _b1Timer;
   // 随机推荐：core 返回的推荐顺序固定，这里在 Dart 层打乱。
   // 每次强制刷新换一个 seed，保证「点刷新」能重新随机，而不是老顺序。
   int _shuffleSeed = 0;
@@ -281,11 +284,19 @@ class _RecommendPageState extends State<RecommendPage> {
   void _onActiveChanged() {
     if (!mounted || _pageActive == recommendActive.value) return;
     setState(() => _pageActive = recommendActive.value);
-    // 切回推荐页时补齐「下一剧/再下一剧」预热缓存：离开推荐 tab 期间
-    // IndexedStack 虽保活，但预热窗口可能已因换源/滑走被清理，切回后上滑
-    // 若缓存缺失就要走网络往返。这里用同一个幂等 _warmAhead 立刻补预热，
-    // 已缓存的会跳过、只补缺失项，让切回后的第一下切剧也能直接命中。
-    if (recommendActive.value) _warmAhead();
+    if (recommendActive.value) {
+      // 切回推荐页：A——补齐「下一剧/再下一剧」的完整预热缓存。离开期间
+      // IndexedStack 保活，但预热窗口可能已因换源/滑走被清理；这里用同一个
+      // 幂等 _warmAhead 立刻补预热，已缓存的跳过、只补缺失项。其 keep 窗口
+      // 包含当前位置往后 2 部，正好保留切出时 B1 预热的元数据不被清掉。
+      _warmAhead();
+    } else {
+      // 切出推荐 tab（去首页/找剧/我的）：B1 立即预热「当前位置往后 2 部」
+      // 元数据。此时首集随 active=false 停播、带宽空闲，天然错峰；用户在
+      // 其它 tab 逛的这段时间里缓存已备好，切回上滑即可命中。短延迟 400ms
+      // 让播放器释放与 setState 完成后再发请求。
+      _scheduleB1(const Duration(milliseconds: 400));
+    }
   }
 
   /// store 变化（模块排序/卸载、站源开关、隐藏片源解锁）时刷新选源列表。
@@ -382,6 +393,29 @@ class _RecommendPageState extends State<RecommendPage> {
     }
   }
 
+  /// 错峰调度 B1 元数据预热：[duration] 到点后若页面仍在、且未换源/刷新（generation
+  /// 未变）才真正执行。重复调度会取消上一次，避免首屏与切出叠加多次请求。
+  void _scheduleB1(Duration duration) {
+    _b1Timer?.cancel();
+    final generation = _generation;
+    _b1Timer = Timer(duration, () {
+      _b1Timer = null;
+      if (!mounted || generation != _generation) return;
+      unawaited(_warmB1Ahead());
+    });
+  }
+
+  /// B1 预热当前位置往后 2 部剧的轻量元数据（详情/季列表）。
+  /// 用「当前位置」而非固定列表头：切出/切回时用户已刷到中段，预热接下来
+  /// 会刷到的剧才有意义。warmMeta 内部按 id 去重，已热/已完整预热的自动跳过。
+  /// 受「推荐预热」三段开关控制；不创建 native 会话、不预缓冲视频。
+  Future<void> _warmB1Ahead() async {
+    if (!mounted || !await _b1PreheatAllowed() || !mounted) return;
+    for (var delta = 0; delta < 2 && _current + delta < _items.length; delta++) {
+      _warmer.warmMeta(_items[_current + delta]);
+    }
+  }
+
   void _resetWarm() => _warmer.clear();
 
   static const _fallbackSite = SourceSite('', '', '');
@@ -394,6 +428,7 @@ class _RecommendPageState extends State<RecommendPage> {
   @override
   void dispose() {
     _generation++;
+    _b1Timer?.cancel();
     recommendActive.removeListener(_onActiveChanged);
     recommendFullscreen.removeListener(_onFullscreenChanged);
     widget.store.removeListener(_onSourcesChanged);
@@ -444,17 +479,14 @@ class _RecommendPageState extends State<RecommendPage> {
         _error = page.warning.isEmpty ? null : page.warning;
         _loading = _more = false;
       });
-      // 推荐沉浸刷剧 B1：首屏数据就绪后只预热前几部剧的元数据（详情/季列表），
-      // 不创建播放计划、不缓冲视频——与「预开下一集」「长视频预缓冲」完全独立，
-      // 那两个开关即便关闭，B1 开启仍会提前备好。真正刷剧后由 _warmAhead 接管。
-      // 受「推荐预热」三段开关控制；A（切回补预热）与切剧预热不受影响。
-      if (!more &&
-          await _b1PreheatAllowed() &&
-          mounted &&
-          generation == _generation) {
-        for (var i = 0; i < 2 && i < _items.length; i++) {
-          _warmer.warmMeta(_items[i]);
-        }
+      // 推荐沉浸刷剧 B1：首屏数据就绪后预热元数据（详情/季列表），不创建播放
+      // 计划、不缓冲视频——与「预开下一集」「长视频预缓冲」完全独立。
+      // 错峰：延迟到首集起播、带宽空闲后再发请求，避免与首集 resolve 抢站源
+      // 通道而拖慢起播；切出推荐 tab 时也会调度一次（更短延迟，天然错峰），
+      // 让用户在其它 tab 逛的这段时间里缓存已备好、切回即顺畅。
+      // 受「推荐预热」三段开关控制（判定在 _warmB1Ahead 内）。
+      if (!more && mounted && generation == _generation) {
+        _scheduleB1(const Duration(seconds: 3));
       }
       // 到底部且还有更多 → 继续拉，凑够一屏可刷的剧。
       if (_items.length <= 2 && _hasMore && !more) {
