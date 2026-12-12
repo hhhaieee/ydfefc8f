@@ -629,6 +629,30 @@ class SettingsSection extends StatelessWidget {
       SettingsCard(
         children: [
           ?_editorError(),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 10,
+              children: [
+                Text(tr('推荐预热'), style: TextStyle(fontSize: 16)),
+                SegmentedButton<String>(
+                  segments: [
+                    ButtonSegment(value: 'auto', label: Text(tr('自动'))),
+                    ButtonSegment(value: 'on', label: Text(tr('开启'))),
+                    ButtonSegment(value: 'off', label: Text(tr('关闭'))),
+                  ],
+                  selected: {store.feedPreheat},
+                  onSelectionChanged: (value) =>
+                      saveSetting(context, () => store.setFeedPreheat(value.first)),
+                ),
+                Text(
+                  tr('自动：仅当「我的-代理」开关打开时才预热；开启：始终预热；关闭：不预热。仅影响推荐沉浸刷剧的切剧流畅度'),
+                  style: TextStyle(fontSize: 12, color: Colors.grey),
+                ),
+              ],
+            ),
+          ),
           ValueTile<String>(
             title: tr('连接方式'),
             subtitle: !admin

@@ -17,31 +17,67 @@ import '../widgets/choice_panel.dart';
 /// 避免刷剧音频在后台继续播放（IndexedStack 会保活页面，不会自动 dispose）。
 final ValueNotifier<bool> recommendActive = ValueNotifier<bool>(true);
 
-/// 推荐沉浸刷剧的「预开下一剧」缓存：当前剧播放时，提前把下一部剧的详情、
-/// 季列表和首集播放计划准备好，滑到它时直接命中，免去二次网络往返。
+/// 推荐沉浸刷剧的预热缓存，分两层：
+/// - 完整预热 [_cache]：详情/季列表/首集播放计划，由「预开下一剧」在开始刷剧后驱动；
+/// - 轻量元数据 [_metaCache]：仅详情/季列表，由 B1（推荐预热）在首屏就绪时驱动。
+///   B1 完全独立——不 preload、不创建 native 会话、不读 prebufferSize，
+///   因此即使「预开下一集」「长视频预缓冲」都关闭，B1 开启仍会提前备好前几部。
 /// 只在本文件（推荐流）内使用，常规点播不受影响。
 class _FeedNextWarmer {
   _FeedNextWarmer(this._repo);
 
   final AppRepository _repo;
+  /// 完整预热（含播放计划），开始刷剧后才由 _warmAhead 驱动。
   final Map<String, _WarmedDrama> _cache = {};
+  /// B1 轻量元数据（详情/季列表，无播放计划、不缓冲视频、不建会话）。
+  final Map<String, _WarmedDrama> _metaCache = {};
 
   Iterable<String> get ids => _cache.keys;
 
-  /// 预热一部剧。已预热/正在预热则跳过；任一环节失败都会安全释放已取得的计划。
+  /// B1：只缓存一部剧的详情与季列表，不解析首集 URL、不创建 native 会话。
+  /// 与「预开下一集」「长视频预缓冲」两个全局开关完全解耦。
+  void warmMeta(Drama drama) {
+    if (drama.id.isEmpty ||
+        _metaCache.containsKey(drama.id) ||
+        _cache.containsKey(drama.id)) {
+      return;
+    }
+    final entry = _WarmedDrama(drama.id);
+    _metaCache[drama.id] = entry;
+    unawaited(() async {
+      try {
+        final detail = await _repo.detail(drama);
+        if (!identical(_metaCache[drama.id], entry)) return;
+        final seasons = await _repo
+            .seasons(drama)
+            .catchError((Object _) => <DramaSeason>[]);
+        if (!identical(_metaCache[drama.id], entry)) return;
+        entry.detail = detail;
+        entry.seasons = seasons;
+        entry.startIndex = recommendStartIndex(drama.id, detail.episodes.length);
+      } catch (_) {
+        // 元数据预热失败不影响播放：滑到该剧时 _ensure 会走常规加载。
+      }
+    }());
+  }
+
+  /// 预热一部剧（完整：复用 B1 元数据 + 首集播放计划）。
+  /// 已预热/正在预热则跳过；任一环节失败都会安全释放已取得的计划。
   void warm(Drama drama, {required int quality}) {
     if (drama.id.isEmpty || _cache.containsKey(drama.id)) return;
     final entry = _WarmedDrama(drama.id);
     _cache[drama.id] = entry;
+    // 消费 B1 已备好的元数据，省掉 detail/seasons 两次网络往返。
+    final meta = _metaCache.remove(drama.id);
     final repo = _repo;
     unawaited(() async {
       try {
-        final detail = await repo.detail(drama);
+        final detail = meta?.detail ?? await repo.detail(drama);
         // 已被移出缓存（滑走/换源/释放）→ 不再继续，避免浪费与悬挂计划。
         if (!identical(_cache[drama.id], entry) || detail.episodes.isEmpty) {
           return;
         }
-        final seasons = await repo
+        final seasons = meta?.seasons ?? await repo
             .seasons(drama)
             .catchError((Object _) => <DramaSeason>[]);
         if (!identical(_cache[drama.id], entry)) return;
@@ -72,8 +108,18 @@ class _FeedNextWarmer {
     }());
   }
 
-  /// 取出并移交某剧的预热结果（播放计划所有权转交 session）。
-  _WarmedDrama? take(String id) => _cache.remove(id);
+  /// 取出并移交某剧的预热结果：完整预热优先；未命中时用 B1 元数据顶上
+  /// （plan 为 null，_ensure 会走常规 resolve，但省掉详情/季列表的往返）。
+  _WarmedDrama? take(String id) {
+    final full = _cache.remove(id);
+    if (full != null) {
+      _metaCache.remove(id);
+      return full;
+    }
+    final meta = _metaCache.remove(id);
+    // 元数据仍在加载中（detail 为空）则丢弃，让 _ensure 走常规路径自行算起始集。
+    return meta != null && meta.detail != null ? meta : null;
+  }
 
   /// 丢弃不再需要的预热项并释放其播放计划。
   void release(String id) {
@@ -82,12 +128,22 @@ class _FeedNextWarmer {
     if (plan != null) {
       unawaited(_repo.release(plan.session).catchError((Object _) {}));
     }
+    _metaCache.remove(id);
+  }
+
+  /// 窗口外的 B1 元数据直接丢弃（无会话需释放）。
+  void pruneMeta(Iterable<String> keep) {
+    final wanted = keep.toSet();
+    for (final id in _metaCache.keys.toList()) {
+      if (!wanted.contains(id)) _metaCache.remove(id);
+    }
   }
 
   void clear() {
     for (final id in _cache.keys.toList()) {
       release(id);
     }
+    _metaCache.clear();
   }
 }
 
@@ -225,6 +281,11 @@ class _RecommendPageState extends State<RecommendPage> {
   void _onActiveChanged() {
     if (!mounted || _pageActive == recommendActive.value) return;
     setState(() => _pageActive = recommendActive.value);
+    // 切回推荐页时补齐「下一剧/再下一剧」预热缓存：离开推荐 tab 期间
+    // IndexedStack 虽保活，但预热窗口可能已因换源/滑走被清理，切回后上滑
+    // 若缓存缺失就要走网络往返。这里用同一个幂等 _warmAhead 立刻补预热，
+    // 已缓存的会跳过、只补缺失项，让切回后的第一下切剧也能直接命中。
+    if (recommendActive.value) _warmAhead();
   }
 
   /// store 变化（模块排序/卸载、站源开关、隐藏片源解锁）时刷新选源列表。
@@ -296,10 +357,28 @@ class _RecommendPageState extends State<RecommendPage> {
     for (final id in _warmer.ids.toList()) {
       if (!keep.contains(id)) _warmer.release(id);
     }
+    // B1 轻量元数据同样按窗口清理，避免滑远后堆积。
+    _warmer.pruneMeta(keep);
     // 只主动预热「下一部/再下一部」；当前这部由播放器 resolve 或消费已有预热。
     for (var delta = 1; delta <= 2; delta++) {
       if (_current + delta >= _items.length) break;
       _warmer.warm(_items[_current + delta], quality: quality);
+    }
+  }
+
+  /// B1（首屏数据就绪即预热前两剧）是否放行，受「我的-代理 → 推荐预热」
+  /// 三段开关控制：off=不预热；on=总是预热；auto=仅代理开关打开时预热。
+  /// 代理开关判定与「我的-代理」一键开关一致（manual 且填了地址）。
+  Future<bool> _b1PreheatAllowed() async {
+    switch (widget.store.feedPreheat) {
+      case 'on':
+        return true;
+      case 'auto':
+        final settings = await _repo.resourceSettings();
+        return settings.proxyMode == 'manual' && settings.proxyUrl.isNotEmpty;
+      case 'off':
+      default:
+        return false;
     }
   }
 
@@ -365,8 +444,18 @@ class _RecommendPageState extends State<RecommendPage> {
         _error = page.warning.isEmpty ? null : page.warning;
         _loading = _more = false;
       });
-      // 推荐沉浸刷剧：数据就绪后预热下一剧，滑到它时首集可直接命中。
-      _warmAhead();
+      // 推荐沉浸刷剧 B1：首屏数据就绪后只预热前几部剧的元数据（详情/季列表），
+      // 不创建播放计划、不缓冲视频——与「预开下一集」「长视频预缓冲」完全独立，
+      // 那两个开关即便关闭，B1 开启仍会提前备好。真正刷剧后由 _warmAhead 接管。
+      // 受「推荐预热」三段开关控制；A（切回补预热）与切剧预热不受影响。
+      if (!more &&
+          await _b1PreheatAllowed() &&
+          mounted &&
+          generation == _generation) {
+        for (var i = 0; i < 2 && i < _items.length; i++) {
+          _warmer.warmMeta(_items[i]);
+        }
+      }
       // 到底部且还有更多 → 继续拉，凑够一屏可刷的剧。
       if (_items.length <= 2 && _hasMore && !more) {
         unawaited(_load(more: true));

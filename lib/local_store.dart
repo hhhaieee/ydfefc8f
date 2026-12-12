@@ -23,6 +23,9 @@ const _displayModes = {'auto', 'television', 'phone', 'pad', 'window'};
 const _themeModes = {'light', 'dark', 'system'};
 const _languages = {'system', 'zh', 'en'};
 const _startupTabs = {'explore', 'recommend', 'search', 'find', 'mine'};
+// 推荐沉浸刷剧「首屏数据就绪即预热前两剧」(B1) 的模式：
+// off=关闭（默认，不改变现有行为）；auto=仅代理打开时预热；on=总是预热。
+const _feedPreheatModes = {'off', 'auto', 'on'};
 Map<String, String> get coverBlurLaunchModes => {
   'off': tr('关闭'),
   'adult': tr('仅限制级'),
@@ -609,6 +612,12 @@ class LocalStore extends ChangeNotifier {
     return _startupTabs.contains(value) ? value as String : 'explore';
   }
 
+  /// 推荐沉浸刷剧首屏预热模式：off（默认）/auto（代理开才预热）/on（总是预热）。
+  String get feedPreheat {
+    final value = _settings['feedPreheat'];
+    return _feedPreheatModes.contains(value) ? value as String : 'off';
+  }
+
   bool get historyTab => _flag('historyTab', true);
 
   /// 是否在底部胶囊显示「推荐」入口（外观 → 显示推荐入口）。
@@ -905,6 +914,10 @@ class LocalStore extends ChangeNotifier {
   Future<void> setTelevisionKeyboard(bool value) =>
       _setting('televisionKeyboard', value);
   Future<void> setStartupTab(String value) => _setting('startupTab', value);
+  Future<void> setFeedPreheat(String value) =>
+      _feedPreheatModes.contains(value)
+          ? _setting('feedPreheat', value)
+          : Future.value();
   Future<void> setHistoryTab(bool value) => _setting('historyTab', value);
   Future<void> setShowRecommendTab(bool value) =>
       _setting('showRecommendTab', value);
@@ -1676,6 +1689,7 @@ class LocalStore extends ChangeNotifier {
       'deleteAfterManualExport': deleteAfterManualExport,
       'televisionKeyboard': televisionKeyboard,
       'startupTab': startupTab,
+      'feedPreheat': feedPreheat,
       'sourceSwitches': _map(_settings['sourceSwitches']),
       'sourceOrder': sourceOrder,
       'modules': modules.where(validSourceId).toSet().toList(),
@@ -1721,6 +1735,10 @@ class LocalStore extends ChangeNotifier {
     if (data.containsKey('startupTab') &&
         !_startupTabs.contains(data['startupTab'])) {
       throw FormatException(tr('备份启动页设置无效'));
+    }
+    if (data.containsKey('feedPreheat') &&
+        !_feedPreheatModes.contains(data['feedPreheat'])) {
+      throw FormatException(tr('备份推荐预热设置无效'));
     }
     if (_backupFlags.any(
       (key) => data.containsKey(key) && data[key] is! bool,
@@ -1823,6 +1841,8 @@ class LocalStore extends ChangeNotifier {
           if (data[key] case final bool value) key: value,
         if (_startupTabs.contains(data['startupTab']))
           'startupTab': data['startupTab'],
+        if (_feedPreheatModes.contains(data['feedPreheat']))
+          'feedPreheat': data['feedPreheat'],
         if (data['sourceSwitches'] case final Map switches)
           'sourceSwitches': switches,
         if (data['sourceOrder'] case final List order) 'sourceOrder': order,
