@@ -179,32 +179,22 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
       'completed=${st.completed} pos=${st.position.inSeconds}s',
     );
     if (!session.ready || session.player.state.completed) return;
-    if (st.playing) {
-      // 假播放态：底层 state.playing=true 但画面停住。此时 wantPlaying:true 走的是
-      // 幂等 player.play()，对已在播的假态无效（2.0.175 同类坑）。必须像用户手动那样
-      // pause→延迟→seek→play 真正翻转一次，强制 mpv 重建视频渲染层与音频链路。
-      DiaryService.add('[刷剧详情返回] 检出假播放态，pause→seek→play 重建');
-      final player = session.player;
-      final position = st.position;
-      final hasPosition =
-          st.duration > Duration.zero && position > Duration.zero;
-      unawaited(() async {
-        try {
-          await player.pause();
-          await Future<void>.delayed(const Duration(milliseconds: 120));
-          if (hasPosition) await player.seek(position);
-          await player.play();
-          if (mounted) {
-            DiaryService.add('[刷剧详情返回] 恢复完成 playing=${player.state.playing}');
-          }
-        } catch (error) {
-          DiaryService.add('[刷剧详情返回] 恢复失败：$error');
-        }
-      }());
-    } else {
-      // 真暂停态：显式目标幂等播放即可。
-      session.togglePlayback(wantPlaying: true);
-    }
+    // 根治：详情页 push/pop 不改变 App 生命周期，刷剧播放器的状态机仍在正常推进
+    // （playing=true、进度在走），但 iOS 上承载 mpv 画面的视频层在详情页覆盖期间
+    // 停止刷新，返回后停在最后一帧静帧。所以改播放状态（play/pause/seek）都无效——
+    // 状态本来就是对的，坏的是渲染层。
+    // 复用项目已有的「恢复后无进展重新加载当前集」机制：session.play(index, position:)
+    // 内部走 player.open(Media(start: 原进度, extras: 新 tag))，强制 mpv 重新 open 媒体、
+    // 重建画面层，这正是把卡住的渲染层拉回来的根治手段。代价是返回瞬间短暂重新缓冲
+    // 约 1-2 秒，进度保留在原处。
+    final index = session.index;
+    final position = session.currentPosition;
+    DiaryService.add(
+      '[刷剧详情返回] 重新加载当前集重建画面层 index=$index pos=${position.toStringAsFixed(1)}s',
+    );
+    unawaited(session.play(index, position: position).catchError((Object error) {
+      DiaryService.add('[刷剧详情返回] 重新加载失败：$error');
+    }));
   }
 
   void _bind() {
