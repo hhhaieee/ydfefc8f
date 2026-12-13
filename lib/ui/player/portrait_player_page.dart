@@ -7,7 +7,6 @@ import 'package:media_kit/media_kit.dart';
 
 import '../../app_language.dart';
 import '../../desktop_player_bindings.dart';
-import '../../diary_service.dart';
 import '../../local_store.dart';
 import '../../models.dart';
 import '../../playback_preferences.dart';
@@ -171,30 +170,16 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     );
     if (!widget.feedMode || !mounted) return;
     final session = _session;
-    final st = session.player.state;
-    // 诊断探针：记录详情页返回后的真实播放态，便于定位为何要点两下才播。
-    DiaryService.add(
-      '[刷剧详情返回] ready=${session.ready} paused=${session.paused} '
-      'playing=${st.playing} buffering=${st.buffering} '
-      'completed=${st.completed} pos=${st.position.inSeconds}s',
-    );
     if (!session.ready || session.player.state.completed) return;
-    // 根治：详情页 push/pop 不改变 App 生命周期，刷剧播放器的状态机仍在正常推进
-    // （playing=true、进度在走），但 iOS 上承载 mpv 画面的视频层在详情页覆盖期间
-    // 停止刷新，返回后停在最后一帧静帧。所以改播放状态（play/pause/seek）都无效——
-    // 状态本来就是对的，坏的是渲染层。
-    // 复用项目已有的「恢复后无进展重新加载当前集」机制：session.play(index, position:)
-    // 内部走 player.open(Media(start: 原进度, extras: 新 tag))，强制 mpv 重新 open 媒体、
-    // 重建画面层，这正是把卡住的渲染层拉回来的根治手段。代价是返回瞬间短暂重新缓冲
-    // 约 1-2 秒，进度保留在原处。
-    final index = session.index;
-    final position = session.currentPosition;
-    DiaryService.add(
-      '[刷剧详情返回] 重新加载当前集重建画面层 index=$index pos=${position.toStringAsFixed(1)}s',
+    // 详情页 push/pop 不改变 App 生命周期，刷剧播放器状态机仍在推进（在播、进度在走），
+    // 但 iOS 上承载 mpv 画面的视频层在详情页覆盖期间停止刷新，返回后停在最后一帧静帧。
+    // 改播放状态无效——状态本来就是对的，坏的是渲染层。重新加载当前集（内部 player.open
+    // 带新 tag）强制 mpv 重建画面层，代价是返回瞬间短暂重新缓冲、进度保留。
+    unawaited(
+      session
+          .play(session.index, position: session.currentPosition)
+          .catchError((Object _) {}),
     );
-    unawaited(session.play(index, position: position).catchError((Object error) {
-      DiaryService.add('[刷剧详情返回] 重新加载失败：$error');
-    }));
   }
 
   void _bind() {
