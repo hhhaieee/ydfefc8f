@@ -189,7 +189,8 @@ int recommendStartIndex(String dramaId, int episodeCount) {
 /// 「推荐」标签页：抖音式全屏短剧刷剧流。
 /// 上滑换下一部剧、下滑回上一部；每部剧懒加载详情并进入完整播放器，
 /// 追剧/选集/全屏/弹幕/详情/设置等能力全部复用现有 [PlaybackPage]。
-/// 数据沿用 core 的 recommendations action（按站源各自的 find_drama 推荐）。
+/// 数据沿用 core 的 recommendations action（按站源各自的推荐 feed；红果走
+/// home_feed 首页无限刷流，池子大、随机性强）。
 class RecommendPage extends StatefulWidget {
   const RecommendPage({super.key, required this.store});
 

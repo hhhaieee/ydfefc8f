@@ -23,7 +23,14 @@ class SourceCatalog {
   List<RankingBoard> _boards = const [];
   final _library = <String, Drama>{};
 
-  static const recommendGenre = 'find_drama';
+  /// 推荐沉浸刷剧使用的 genre。红果模块 1.3.1 内置两条动态 feed：
+  /// - home_feed：首页无限刷流（tabType 16 + bottomTab 7），池子最大、每次
+  ///   cell/change 换一批，最接近官方 App 首页推荐，随机感最强；
+  /// - find_drama：找剧页刷流（tabType 8），池子相对固定。
+  /// 用 home_feed 让推荐页走首页无限流，从根上扩大内容池、减少"刷来刷去
+  /// 都是那些"。换 key 后 core 的推荐缓存 key（source|recommendation:genre）
+  /// 随之改变，旧缓存不再命中，首次会拉取新流。
+  static const recommendGenre = 'home_feed';
   static const topicPrefix = 'tag:';
 
   bool get recommends => source.recommends;
