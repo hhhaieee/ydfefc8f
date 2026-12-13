@@ -156,9 +156,10 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
   /// 原生视频层/音频会话进入「底层 state.playing 仍为 true、画面却卡住」的
   /// 假播放态；返回后没有任何回调纠正它，用户普通点按走 togglePlayback 的
   /// !state.playing 翻转会把第一下算成暂停，于是要点两下才能续播。
-  /// 这里在详情页 pop 返回后，若用户本意仍是播放（未主动暂停/未播完）且会话
-  /// 就绪，用显式目标幂等恢复一次，返回即续播。复用画中画 2.0.176 已验证的
-  /// wantPlaying 幂等路径；常规竖屏播放器（非 feedMode）行为不变。
+  /// 这里在详情页 pop 返回后纠偏：若底层在播却卡住（假播放态），用
+  /// pause→延迟→seek→play 强制 mpv 重建渲染层与音频链路（复用画中画
+  /// 2.0.175 已验证方案）；若确实处于暂停态则显式幂等播放。仅 widget.feedMode
+  /// 刷剧态生效，常规竖屏播放器行为不变。
   Future<void> _openFeedDetail(Drama drama) async {
     await openPage<void>(
       context,
@@ -178,9 +179,32 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
       'completed=${st.completed} pos=${st.position.inSeconds}s',
     );
     if (!session.ready || session.player.state.completed) return;
-    // 不要被 paused 守卫挡掉：详情页覆盖期间播放意图可能已被置为暂停，
-    // 这里用显式目标强制恢复播放，回到前台即续播。
-    session.togglePlayback(wantPlaying: true);
+    if (st.playing) {
+      // 假播放态：底层 state.playing=true 但画面停住。此时 wantPlaying:true 走的是
+      // 幂等 player.play()，对已在播的假态无效（2.0.175 同类坑）。必须像用户手动那样
+      // pause→延迟→seek→play 真正翻转一次，强制 mpv 重建视频渲染层与音频链路。
+      DiaryService.add('[刷剧详情返回] 检出假播放态，pause→seek→play 重建');
+      final player = session.player;
+      final position = st.position;
+      final hasPosition =
+          st.duration > Duration.zero && position > Duration.zero;
+      unawaited(() async {
+        try {
+          await player.pause();
+          await Future<void>.delayed(const Duration(milliseconds: 120));
+          if (hasPosition) await player.seek(position);
+          await player.play();
+          if (mounted) {
+            DiaryService.add('[刷剧详情返回] 恢复完成 playing=${player.state.playing}');
+          }
+        } catch (error) {
+          DiaryService.add('[刷剧详情返回] 恢复失败：$error');
+        }
+      }());
+    } else {
+      // 真暂停态：显式目标幂等播放即可。
+      session.togglePlayback(wantPlaying: true);
+    }
   }
 
   void _bind() {
