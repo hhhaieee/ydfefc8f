@@ -745,6 +745,12 @@ class _FeedCell extends StatefulWidget {
 class _FeedCellState extends State<_FeedCell> {
   PlaybackHandle? _handle;
   String? _error;
+  // 「本集是否已起播过」与「异步请求代际」分开管理：
+  // - _started 只表达「是否允许/需要起播」，由 active 生命周期控制，切出时清零，
+  //   切回时才能重新 _ensure 重建播放器（修复切回停在封面转圈不播的问题）。
+  // - _generation 只做异步 _ensure 的竞态令牌，拦截切走前的旧请求结果；
+  //   不再被用作起播守卫，否则切回时 _generation>0 会把重建一起挡掉。
+  bool _started = false;
   int _generation = 0;
 
   @override
@@ -764,7 +770,10 @@ class _FeedCellState extends State<_FeedCell> {
   }
 
   Future<void> _ensure() async {
-    if (_handle != null || _generation > 0) return;
+    // 守卫只看「是否已起播」：_started=false（首次或切回）才进入。
+    // _generation 不再参与守卫，只用于下面异步返回时的竞态校验。
+    if (_handle != null || _started) return;
+    _started = true;
     final generation = ++_generation;
     final repo = AppScope.of(context).repository;
     // 命中「预开下一剧」：详情/季列表/首集播放计划都已提前备好。
@@ -850,7 +859,8 @@ class _FeedCellState extends State<_FeedCell> {
   }
 
   void _release() {
-    _generation++;
+    _generation++; // 让进行中的旧 _ensure 结果失效（竞态令牌）
+    _started = false; // 允许下次 active 变 true 时（切回）重新起播
     final handle = _handle;
     _handle = null;
     handle?.dispose();
