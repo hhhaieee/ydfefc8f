@@ -1000,6 +1000,68 @@ class _ModulesPageState extends State<ModulesPage>
   );
 }
 
+/// 模块卡片里的一行信息：始终只占一行，内容过长时用「更多」展开全文，
+/// 让所有卡片保持统一、紧凑的高度。
+class _CompactLine extends StatelessWidget {
+  const _CompactLine(this.text, {this.color});
+
+  final String text;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final style = DefaultTextStyle.of(context).style.copyWith(color: color);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final painter = TextPainter(
+          text: TextSpan(text: text, style: style),
+          maxLines: 1,
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+        )..layout(maxWidth: (constraints.maxWidth - 44).clamp(0.0, double.infinity));
+        final expandable = painter.didExceedMaxLines || text.contains('\n');
+        painter.dispose();
+
+        final label = Text(
+          text.replaceAll('\n', ' '),
+          style: style,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        );
+        if (!expandable) return label;
+
+        return FocusRing(
+          radius: 8,
+          scale: 1,
+          child: InkWell(
+            focusColor: Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+            onTap: () => showDialog<void>(
+              context: context,
+              builder: (_) => _FullTextDialog(text),
+            ),
+            child: Row(
+              children: [
+                Expanded(child: label),
+                const SizedBox(width: 4),
+                Text(
+                  '更多',
+                  style: style.copyWith(
+                    color: theme.colorScheme.primary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
 class _ModuleCard extends StatelessWidget {
   const _ModuleCard({
     required this.name,
@@ -1049,9 +1111,13 @@ class _ModuleCard extends StatelessWidget {
           child: _ModuleTitle(name, adult: adult),
         ),
         const SizedBox(height: 1),
-        Text('版本：${version.isEmpty ? '未标注' : version}', style: meta),
-        Text('标识：$id', style: meta),
-        if (body.isNotEmpty) ...[const SizedBox(height: 4), ...body],
+        Text(
+          '版本：${version.isEmpty ? '未标注' : version}  ·  标识：$id',
+          style: meta,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        if (body.isNotEmpty) ...[const SizedBox(height: 3), ...body],
       ],
     );
     final header = television
@@ -1181,13 +1247,14 @@ class _InstalledCard extends StatelessWidget {
       dragHandle: dragHandle,
       body: [
         if (module.error.isNotEmpty)
-          Text(module.error, style: TextStyle(color: colors.error))
+          _CompactLine(module.error, color: colors.error)
         else ...[
-          if (module.description.isNotEmpty) Text(module.description),
+          if (module.description.isNotEmpty)
+            _CompactLine(module.description),
           if (update case final update?)
-            Text(
+            _CompactLine(
               '可更新到 ${update.version}',
-              style: TextStyle(color: colors.primary),
+              color: colors.primary,
             ),
         ],
       ],
@@ -1259,9 +1326,9 @@ class _IndexCard extends StatelessWidget {
       version: entry.version,
       id: entry.id,
       body: [
-        if (entry.description.isNotEmpty) Text(entry.description),
+        if (entry.description.isNotEmpty) _CompactLine(entry.description),
         if (records != null)
-          Text('待恢复：$records', style: TextStyle(color: colors.primary)),
+          _CompactLine('待恢复：$records', color: colors.primary),
       ],
       trailing: FocusRing(
         radius: 20,
@@ -1508,14 +1575,17 @@ class _FullTextDialogState extends State<_FullTextDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    content: SizedBox(
-      width: 600,
-      child: Focus(
-        autofocus: true,
-        onKeyEvent: (_, event) => _onKey(event),
-        child: SingleChildScrollView(
-          controller: _scroll,
-          child: Text(widget.text),
+    content: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 600),
+      child: SizedBox(
+        width: double.maxFinite,
+        child: Focus(
+          autofocus: true,
+          onKeyEvent: (_, event) => _onKey(event),
+          child: SingleChildScrollView(
+            controller: _scroll,
+            child: Text(widget.text),
+          ),
         ),
       ),
     ),

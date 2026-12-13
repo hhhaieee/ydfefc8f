@@ -46,12 +46,14 @@ class _FeedNextWarmer {
     _metaCache[drama.id] = entry;
     unawaited(() async {
       try {
-        final detail = await _repo.detail(drama);
+        // detail 与 seasons 互不依赖，并发拉取省一次网络往返。
+        final results = await Future.wait([
+          _repo.detail(drama),
+          _repo.seasons(drama).catchError((Object _) => <DramaSeason>[]),
+        ]);
         if (!identical(_metaCache[drama.id], entry)) return;
-        final seasons = await _repo
-            .seasons(drama)
-            .catchError((Object _) => <DramaSeason>[]);
-        if (!identical(_metaCache[drama.id], entry)) return;
+        final detail = results[0] as DramaDetail;
+        final seasons = results[1] as List<DramaSeason>;
         entry.detail = detail;
         entry.seasons = seasons;
         entry.startIndex = recommendStartIndex(drama.id, detail.episodes.length);
@@ -279,7 +281,9 @@ class _RecommendPageState extends State<RecommendPage> {
           );
       _sourceId = preferred.id;
     }
-    unawaited(_load());
+    // 推荐沉浸刷剧：红果源首次进页走 more 续拉（core 跳过落盘缓存、用持久游标
+    // 往后拉一批），避免展示上次的旧批；其他源保持原首次加载行为不变。
+    unawaited(_load(more: _sourceId == 'hongguo'));
   }
 
   void _onActiveChanged() {
@@ -793,13 +797,22 @@ class _FeedCellState extends State<_FeedCell> {
     try {
       // 详情与季列表并发拉取：detail action 不带 seasons，必须单独调 seasons
       // 才能让推荐流的选集面板出现「选季」标签（与正常播放器一致）。
-      // 命中预热时直接用缓存，省掉两次网络往返。
-      final detail = warm?.detail ?? await repo.detail(widget.drama);
-      final seasons = warm != null
-          ? warm.seasons
-          : await repo
-              .seasons(widget.drama)
-              .catchError((Object _) => <DramaSeason>[]);
+      // 命中预热时直接用缓存，省掉两次网络往返；未命中时 detail/seasons 并发，
+      // 再省一次网络往返（两接口互不依赖）。
+      final warmDetail = warm?.detail;
+      late final DramaDetail detail;
+      late final List<DramaSeason> seasons;
+      if (warmDetail != null) {
+        detail = warmDetail;
+        seasons = warm!.seasons;
+      } else {
+        final results = await Future.wait([
+          repo.detail(widget.drama),
+          repo.seasons(widget.drama).catchError((Object _) => <DramaSeason>[]),
+        ]);
+        detail = results[0] as DramaDetail;
+        seasons = results[1] as List<DramaSeason>;
+      }
       if (!mounted || generation != _generation) {
         releaseSeed();
         return;
