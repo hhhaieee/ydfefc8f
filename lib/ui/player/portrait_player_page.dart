@@ -150,6 +150,31 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     _session.setForeground(visible);
   }
 
+  /// 打开剧集详情返回后的播放态校准（仅推荐沉浸刷剧态）：
+  /// iOS 上 push/pop 详情页不改变 App 生命周期，刷剧播放器被详情覆盖期间，
+  /// 原生视频层/音频会话进入「底层 state.playing 仍为 true、画面却卡住」的
+  /// 假播放态；返回后没有任何回调纠正它，用户普通点按走 togglePlayback 的
+  /// !state.playing 翻转会把第一下算成暂停，于是要点两下才能续播。
+  /// 这里在详情页 pop 返回后，若用户本意仍是播放（未主动暂停/未播完）且会话
+  /// 就绪，用显式目标幂等恢复一次，返回即续播。复用画中画 2.0.176 已验证的
+  /// wantPlaying 幂等路径；常规竖屏播放器（非 feedMode）行为不变。
+  Future<void> _openFeedDetail(Drama drama) async {
+    await openPage<void>(
+      context,
+      (_) => DetailPage(
+        store: widget.store,
+        drama: drama,
+        suppressDirectPlay: widget.feedMode,
+      ),
+    );
+    if (!widget.feedMode || !mounted) return;
+    final session = _session;
+    if (!session.ready || session.paused || session.player.state.completed) {
+      return;
+    }
+    session.togglePlayback(wantPlaying: true);
+  }
+
   void _bind() {
     final player = _session.player;
     if (identical(player, _bound)) return;
@@ -912,14 +937,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
               action(
                 icon: Icons.info_outline_rounded,
                 label: tr('详情'),
-                onTap: () => openPage<void>(
-                  context,
-                  (_) => DetailPage(
-                    store: widget.store,
-                    drama: drama,
-                    suppressDirectPlay: widget.feedMode,
-                  ),
-                ),
+                onTap: () => unawaited(_openFeedDetail(drama)),
               ),
               // 弹幕
               action(
