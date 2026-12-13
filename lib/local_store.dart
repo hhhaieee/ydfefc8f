@@ -647,8 +647,9 @@ class LocalStore extends ChangeNotifier {
   Future<void> setThePornDbToken(String value) =>
       _setting('thePornDbToken', value.trim());
 
-  /// 演员头像外部回退开关。默认关闭；首次安装/升级老版本一律视为关闭。
-  bool get actorAvatarFallback => _flag('actorAvatarFallback', false);
+  /// 演员头像外部回退开关。默认开启：站源头像缺失或加载失败时自动回退外部源，
+  /// 让演员头像尽量有图可显示。用户手动关闭后保持关闭。
+  bool get actorAvatarFallback => _flag('actorAvatarFallback', true);
   Future<void> setActorAvatarFallback(bool value) =>
       _setting('actorAvatarFallback', value);
 

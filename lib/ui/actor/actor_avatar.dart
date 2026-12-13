@@ -9,7 +9,7 @@ import '../app_scope.dart';
 
 /// 演员圆形头像。
 /// 1) 先用源站头像（native 缓存 key=sourceId+id，复用 Referer/UA）；
-/// 2) 源站无头像/失败且重试耗尽后，若「头像外部回退」开关打开，才走外部回退；
+/// 2) 源站无头像/加载失败且重试耗尽后，走外部回退（默认开启，可被设置关闭）；
 /// 3) 回退只产出展示用图片，绝不写回演员实体。关闭状态下零外部请求。
 class ActorAvatar extends StatefulWidget {
   const ActorAvatar({

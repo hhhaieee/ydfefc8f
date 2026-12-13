@@ -147,14 +147,27 @@ type actorAvatarFallbackInput struct {
 
 // lookup 依次尝试各 provider。返回展示用 path 与 provider 标记。
 func (f *actorAvatarFallback) lookup(ctx context.Context, in actorAvatarFallbackInput) (string, string, error) {
-	ctx, cancel := context.WithTimeout(ctx, avatarFallbackRoundTimeout)
-	defer cancel()
-
 	targets := avatarNameSet(in)
 	if len(targets) == 0 {
 		return "", "", errors.New("演员名为空")
 	}
 
+	// 第一轮：只读本地已持久化的头像缓存，命中即返回。
+	// 外部头像缓存无 TTL、只受「清除所有外部头像缓存」手动清除；即使某 provider
+	// 本会话被判为高失败率而禁用，其曾经成功缓存过的头像也必须继续显示——
+	// 否则会出现「加载过的头像过一会儿又变回首字」。这一轮纯读盘，不查网络、
+	// 不受会话禁用与整轮超时影响。
+	for _, provider := range actorAvatarProviders {
+		key := f.cacheKey(in.SourceID, in.ID, provider)
+		if cached := f.cachedPath(key); cached != "" {
+			return cached, provider, nil
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, avatarFallbackRoundTimeout)
+	defer cancel()
+
+	// 第二轮：缓存未命中，才逐个 provider 在线查询（此时才应用会话禁用）。
 	for _, provider := range actorAvatarProviders {
 		if ctx.Err() != nil {
 			return "", "", ctx.Err()
@@ -162,11 +175,7 @@ func (f *actorAvatarFallback) lookup(ctx context.Context, in actorAvatarFallback
 		if f.disabledThisSession(provider) {
 			continue
 		}
-		// 查缓存（key 与 provider 绑定，源站/域名无关）。
 		key := f.cacheKey(in.SourceID, in.ID, provider)
-		if cached := f.cachedPath(key); cached != "" {
-			return cached, provider, nil
-		}
 		path, ok := f.tryProvider(ctx, provider, in, targets, avatarSearchTerms(in), key)
 		f.record(provider, ok)
 		if ok && path != "" {

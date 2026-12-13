@@ -390,11 +390,11 @@ void main() {
   });
 
   group('演员头像回退设置', () {
-    test('开关默认关闭，并可持久化', () async {
+    test('开关默认开启，用户关闭后仍可持久化', () async {
       final store = await _open();
-      expect(store.actorAvatarFallback, isFalse);
-      await store.setActorAvatarFallback(true);
-      expect((await restartStore(store)).actorAvatarFallback, isTrue);
+      expect(store.actorAvatarFallback, isTrue);
+      await store.setActorAvatarFallback(false);
+      expect((await restartStore(store)).actorAvatarFallback, isFalse);
     });
 
     test('别名纠正可增删，且不进备份', () async {

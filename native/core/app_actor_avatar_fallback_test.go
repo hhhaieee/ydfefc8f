@@ -386,6 +386,36 @@ func TestAliasTableDoesNotLeakAcrossActresses(t *testing.T) {
 	}
 }
 
+// 回归：加载过的头像（已落盘缓存）必须一直可用，即使其 provider 本会话被判为高失败率禁用。
+// 旧实现把 disabledThisSession 检查放在 cache 查询之前，导致「加载过的头像过一会儿又消失」。
+func TestLookupCacheHitIgnoresSessionDisabledProvider(t *testing.T) {
+	f := newActorAvatarFallback(t.TempDir(), nil)
+	in := actorAvatarFallbackInput{SourceID: "missav", ID: "star-1", Name: "枫可怜"}
+
+	// 在 gfriends 的缓存 key 下写一张有效头像，模拟「曾经成功加载过」。
+	key := f.cacheKey(in.SourceID, in.ID, "gfriends")
+	cached := filepath.Join(f.directory, key+".img")
+	if err := writeNativeCacheFile(cached, []byte{0xFF, 0xD8, 0xFF, 0xD9}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 把 gfriends 判为高失败率、本会话禁用；其余 provider 无缓存且 client 为 nil。
+	for i := 0; i < 4; i++ {
+		f.record("gfriends", i == 0)
+	}
+	if !f.disabledThisSession("gfriends") {
+		t.Fatal("gfriends should be disabled this session")
+	}
+
+	path, provider, err := f.lookup(context.Background(), in)
+	if err != nil {
+		t.Fatalf("cached avatar must still be returned despite disabled provider: %v", err)
+	}
+	if provider != "gfriends" || path != cached {
+		t.Fatalf("want cached gfriends avatar %q, got provider=%q path=%q", cached, provider, path)
+	}
+}
+
 // 回归：搜索词同样不能包含别名表里的其他演员名字，且必须封顶。
 func TestSearchTermsIsolatedAndCapped(t *testing.T) {
 	globalAliases := map[string]string{
