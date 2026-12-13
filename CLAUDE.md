@@ -12,6 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - 不新增解释性代码注释，必要的编译或工具指令除外。采用清晰命名和模块边界。
 - 不为UI类内容编写单元测试，直接叫用户打开实际界面查看。
 - 合并外部 PR 时，先用 `git merge --no-ff` 把 PR 原提交原样合进本地 `main`，合并提交只解决冲突（如 `CHANGELOG.md` 同版本标题去重），不改 PR 内容；需要的修订另起提交。不用 cherry-pick、squash 或 amend PR 提交，保证推送后 GitHub 将 PR 显示为 Merged。
+- 提交并发版推送后，主动用仓库 remote 中配置的 GitHub token 通过 API 手动触发 `Build app packages` 工作流（`workflow_dispatch`：该工作流仅支持手动触发，push 不会自动构建）。触发后告知用户构建号与对应提交 SHA 即可；不监控构建进度、不下载产物，用户自行查看结果并下载 IPA。
 
 ## 站源
 

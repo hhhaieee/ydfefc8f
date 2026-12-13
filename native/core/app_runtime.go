@@ -810,7 +810,7 @@ func (engine *nativeEngine) nativeActressWorks(ctx context.Context, input native
 	return result, err
 }
 
-// nativeActressAvatar 加载演员头像并缓存本机。key = sourceId+id，与 URL 无关。
+// nativeActressAvatar 加载演员头像并缓存本机。key 含头像 URL，换源后不命中旧缓存。
 func (engine *nativeEngine) nativeActressAvatar(ctx context.Context, input nativeInput) (any, error) {
 	actress := input.Actress
 	if actress.AvatarURL == "" {

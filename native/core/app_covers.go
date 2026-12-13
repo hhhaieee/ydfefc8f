@@ -348,12 +348,16 @@ func (cache *nativeCoverCache) prune(keep string) {
 	}
 }
 
-// loadAvatar 加载演员头像。缓存 key = sha256(sourceId + "\x00" + id)，
-// 不含头像 URL：源站换域名时不会重复下载。Referer/UA 复用 cover 的请求逻辑。
+func nativeAvatarCacheKey(sourceID, id, avatarURL string) string {
+	digest := sha256.Sum256([]byte(sourceID + "\x00" + id + "\x00" + avatarURL))
+	return hex.EncodeToString(digest[:])
+}
+
+// loadAvatar 加载演员头像。key 含头像 URL，换源后不会命中旧缓存。
+// Referer/UA 复用 cover 的请求逻辑。
 func (cache *nativeCoverCache) loadAvatar(ctx context.Context, actress Actress, force bool) (string, error) {
 	source := canonicalProviderSource(actress.SourceID)
-	digest := sha256.Sum256([]byte(actress.SourceID + "\x00" + actress.ID))
-	key := hex.EncodeToString(digest[:])
+	key := nativeAvatarCacheKey(actress.SourceID, actress.ID, actress.AvatarURL)
 	path := filepath.Join(cache.directory, key+".img")
 	cache.mu.Lock()
 	if entry, found := cache.entries[key]; found {
