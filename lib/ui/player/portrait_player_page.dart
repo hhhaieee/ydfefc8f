@@ -7,6 +7,7 @@ import 'package:media_kit/media_kit.dart';
 
 import '../../app_language.dart';
 import '../../desktop_player_bindings.dart';
+import '../../diary_service.dart';
 import '../../local_store.dart';
 import '../../models.dart';
 import '../../playback_preferences.dart';
@@ -169,9 +170,16 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     );
     if (!widget.feedMode || !mounted) return;
     final session = _session;
-    if (!session.ready || session.paused || session.player.state.completed) {
-      return;
-    }
+    final st = session.player.state;
+    // 诊断探针：记录详情页返回后的真实播放态，便于定位为何要点两下才播。
+    DiaryService.add(
+      '[刷剧详情返回] ready=${session.ready} paused=${session.paused} '
+      'playing=${st.playing} buffering=${st.buffering} '
+      'completed=${st.completed} pos=${st.position.inSeconds}s',
+    );
+    if (!session.ready || session.player.state.completed) return;
+    // 不要被 paused 守卫挡掉：详情页覆盖期间播放意图可能已被置为暂停，
+    // 这里用显式目标强制恢复播放，回到前台即续播。
     session.togglePlayback(wantPlaying: true);
   }
 
