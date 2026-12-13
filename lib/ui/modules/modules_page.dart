@@ -1199,8 +1199,8 @@ class _InstalledCard extends StatelessWidget {
             ),
       onTap: onDetails,
       leading: [
-        if (!television && module.id == 'sorani' && _accountAvailable('sorani'))
-          SourceAccountButton(source: 'sorani', admin: admin, style: _cardButton(colors)),
+        if (!television && _accountAvailable(module.id))
+          SourceAccountButton(source: module.id, admin: admin, style: _cardButton(colors)),
       ],
       actions: television
           ? const []
@@ -1605,8 +1605,8 @@ class _ModuleMenu extends StatelessWidget {
         ],
       ),
       actions: [
-        if (module.id == 'sorani' && _accountAvailable('sorani'))
-          SourceAccountButton(source: 'sorani', admin: admin),
+        if (_accountAvailable(module.id))
+          SourceAccountButton(source: module.id, admin: admin),
         if (update != null)
           FocusRing(
             radius: 20,
