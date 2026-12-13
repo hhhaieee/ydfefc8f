@@ -1,5 +1,6 @@
 const englishTexts = <String, String>{
   '官方免费短剧 · 上滑换剧': 'Official free short dramas · Swipe up for next',
+  '推荐•上滑换剧': 'Recommended · Swipe up for next',
   '上一部': 'Previous',
   '下一部': 'Next',
   '暂无可播放的分集': 'No playable episodes yet',

@@ -281,9 +281,7 @@ class _RecommendPageState extends State<RecommendPage> {
           );
       _sourceId = preferred.id;
     }
-    // 推荐沉浸刷剧：红果源首次进页走 more 续拉（core 跳过落盘缓存、用持久游标
-    // 往后拉一批），避免展示上次的旧批；其他源保持原首次加载行为不变。
-    unawaited(_load(more: _sourceId == 'hongguo'));
+    unawaited(_load());
   }
 
   void _onActiveChanged() {
@@ -596,7 +594,7 @@ class _RecommendPageState extends State<RecommendPage> {
                 warmer: _warmer,
               ),
             ),
-          // 顶部「推荐 · 官方免费短剧 · 上滑换剧」条。
+          // 顶部「推荐•上滑换剧」条。
           // 进入标准全屏播放器时隐藏，让全屏画面独占屏幕。
           if (!_fullscreen)
             Positioned(top: 0, left: 0, right: 0, child: _topBar(source)),
@@ -651,20 +649,16 @@ class _RecommendPageState extends State<RecommendPage> {
       padding: EdgeInsets.fromLTRB(16, padding.top + 8, 12, 14),
       child: Row(
         children: [
-          Text(
-            tr('推荐'),
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 20,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          const SizedBox(width: 8),
           Expanded(
             child: Text(
-              tr('官方免费短剧 · 上滑换剧'),
-              style: const TextStyle(color: Colors.white70, fontSize: 12),
+              tr('推荐•上滑换剧'),
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 17,
+                fontWeight: FontWeight.w800,
+              ),
               overflow: TextOverflow.ellipsis,
+              maxLines: 1,
             ),
           ),
           IconButton(

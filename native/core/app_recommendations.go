@@ -18,15 +18,6 @@ func nativeRecommendationKey(source, genre string) string {
 	return source + "|recommendation:" + genre
 }
 
-// recommendationSeenWindow 返回推荐去重 seen 窗口大小。
-// 红果官方流撞 seen 概率高，调到 300 配合模块侧「撞 seen 往后翻批」；其他源保持 540。
-func recommendationSeenWindow(source string) int {
-	if source == "hongguo" {
-		return 300
-	}
-	return 540
-}
-
 func (engine *nativeEngine) recommender(source string) (Recommender, error) {
 	if engine.downloader != nil {
 		if p, ok := engine.downloader.provider(source); ok {
@@ -136,10 +127,8 @@ func (engine *nativeEngine) nativeRecommendations(ctx context.Context, input nat
 		return nativeCatalogResult{}, errors.New("暂时没有新的推荐，已保留上次位置；可重试或刷新推荐")
 	}
 	items := mergeNativeCatalog(previous, fresh)
-	// 推荐沉浸刷剧：按源取 seen 窗口，红果 300（配合模块侧撞 seen 往后翻批），其他源不变。
-	seenWindow := recommendationSeenWindow(source)
-	identifiers := make([]string, 0, min(seenWindow, len(items)))
-	for _, drama := range items[max(0, len(items)-seenWindow):] {
+	identifiers := make([]string, 0, min(540, len(items)))
+	for _, drama := range items[max(0, len(items)-540):] {
 		identifiers = append(identifiers, drama.ID)
 	}
 	state.Query, state.Seen = page.Cursor, identifiers
