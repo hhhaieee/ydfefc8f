@@ -185,36 +185,6 @@ class PlaybackSettingsList extends StatelessWidget {
     recommendSwitchSource.value++;
   }
 
-  /// 换源操作小按钮：图标 + 文字，紧贴「播放器」文字右侧。
-  Widget _sourceAction({
-    required BuildContext context,
-    required IconData icon,
-    required String label,
-    required VoidCallback onTap,
-  }) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 15, color: Theme.of(context).colorScheme.primary),
-            const SizedBox(width: 3),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 12,
-                color: Theme.of(context).colorScheme.primary,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: session,
@@ -244,35 +214,10 @@ class PlaybackSettingsList extends StatelessWidget {
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.open_in_new_rounded),
               title: Text(tr('播放器')),
-              subtitle: Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Flexible(
-                    child: Text(
-                      tr('当前：{0}', [specById(session.store.defaultPlayerKind).name]),
-                      style: TextStyle(fontSize: 12, color: label.color),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  if (_canSwitchSource()) ...[
-                    const SizedBox(width: 2),
-                    _sourceAction(
-                      context: context,
-                      icon: Icons.travel_explore_rounded,
-                      label: tr('换源'),
-                      onTap: () => _switchSource(context),
-                    ),
-                  ],
-                  if (session.feedMode) ...[
-                    const SizedBox(width: 2),
-                    _sourceAction(
-                      context: context,
-                      icon: Icons.switch_video_rounded,
-                      label: tr('推荐换源'),
-                      onTap: () => _switchRecommendSource(context),
-                    ),
-                  ],
-                ],
+              // 副标题只留当前播放器名；换源/推荐换源改为下面同款大小的独立行。
+              subtitle: Text(
+                tr('当前：{0}', [specById(session.store.defaultPlayerKind).name]),
+                style: TextStyle(fontSize: 12, color: label.color),
               ),
               onTap: () {
                 Navigator.pop(context);
@@ -284,6 +229,22 @@ class PlaybackSettingsList extends StatelessWidget {
                 ));
               },
             ),
+            // 换源/推荐换源与「播放器」同级，做成一样大的独立行
+            // （大图标 + 标题 + 整行可点），iPhone/iPad 一致。
+            if (_canSwitchSource())
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.travel_explore_rounded),
+                title: Text(tr('换源')),
+                onTap: () => _switchSource(context),
+              ),
+            if (session.feedMode)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.switch_video_rounded),
+                title: Text(tr('推荐换源')),
+                onTap: () => _switchRecommendSource(context),
+              ),
           ],
           const SizedBox(height: 18),
           Text(tr('清晰度'), style: label),

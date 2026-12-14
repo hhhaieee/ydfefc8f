@@ -67,8 +67,12 @@ class SourceBar extends StatelessWidget {
       onPressed: onOpenSearch,
     );
     return switch (form) {
-      FormFactor.phone => _phoneHomeHeader(context, switcher),
-      FormFactor.pad || FormFactor.window => PageHeader(
+      // 手机与平板一致：首页顶部用「全部站源标签横滑」的多模块条，
+      // 可左右滑出更多、切换站源后自动滚到选中项；不再只显示单一模块名。
+      // ——仅把 pad 从原来的 PageHeader(单一模块)改为横滑条；window 桌面端
+      // 保留原有 PageHeader + 内嵌搜索框，phone 分支本身未改。
+      FormFactor.phone || FormFactor.pad => _phoneHomeHeader(context, switcher),
+      FormFactor.window => PageHeader(
         title: source,
         actions: [
           ...leading,

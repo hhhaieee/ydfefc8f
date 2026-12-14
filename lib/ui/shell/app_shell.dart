@@ -220,11 +220,37 @@ class AppShellState extends State<AppShell> {
       ];
     }
     final television = AppScope.of(context).television;
+    // 电视端保持原样（追剧/历史分开，且不因显示模式变动）。
+    if (television) {
+      return [
+        AppTab.explore,
+        if (showRecommend) AppTab.recommend,
+        AppTab.follow,
+        AppTab.mine,
+      ];
+    }
+    final form = AppScope.formFactorOf(context);
+    if (form == FormFactor.pad) {
+      // 平板与手机一致：胶囊菜单为「首页、推荐、找剧、我的」四项，搜索由右侧
+      // 独立圆钮提供（竖屏底部 dock 自带搜索圆钮）。横屏走左侧栏时没有独立
+      // 圆钮，因此在侧栏补一项搜索——点它仍走 _tap → _openSearch。
+      // 用「找剧」FindPage 聚合 历史/追剧/限制级历史/限制级追剧。
+      final landscape =
+          MediaQuery.orientationOf(context) == Orientation.landscape;
+      return [
+        AppTab.explore,
+        if (showRecommend) AppTab.recommend,
+        if (landscape) AppTab.search,
+        AppTab.find,
+        AppTab.mine,
+      ];
+    }
+    // 桌面窗口保持左侧栏 + 侧栏搜索项（find 聚合不变）。
     return [
       AppTab.explore,
       if (showRecommend) AppTab.recommend,
-      AppTab.follow,
-      if (widget.store.historyTab && !television) AppTab.history,
+      AppTab.search,
+      AppTab.find,
       AppTab.mine,
     ];
   }
@@ -491,7 +517,13 @@ class AppShellState extends State<AppShell> {
             ),
           ),
         ),
-        FormFactor.pad || FormFactor.window => _wide(pages),
+        // 平板按屏幕方向分流：竖屏用与手机一致的底部胶囊 dock，横屏用左侧栏。
+        // ——复用同一个 _PhoneDock 组件，不新增/改动手机分支的任何代码。
+        FormFactor.pad => MediaQuery.orientationOf(context) ==
+                Orientation.portrait
+            ? _padDockShell(pages, tabs, covered)
+            : _wide(pages),
+        FormFactor.window => _wide(pages),
         FormFactor.television => Scaffold(
           body: SafeArea(
             child: Column(
@@ -569,6 +601,45 @@ class AppShellState extends State<AppShell> {
       onOpenSearch: () => openSearch(context, store, source),
       onSearchSubmitted: (query) =>
           openSearch(context, store, source, query: query),
+    );
+  }
+
+  /// 平板竖屏外壳：与手机底部胶囊 dock 完全同构（复用 _PhoneDock / ShellBars /
+  /// _SearchCircleButton / 全屏隐藏逻辑），仅在此处新建一份调用，不改手机分支。
+  /// 导航状态（_tab、各 Navigator 栈）都保存在本 State，横竖屏切换不会丢失。
+  Widget _padDockShell(Widget pages, List<AppTab> tabs, bool covered) {
+    return ShellBars(
+      notifier: _barsShown,
+      child: Scaffold(
+        body: Stack(
+          children: [
+            Positioned.fill(
+              child: NotificationListener<ScrollNotification>(
+                onNotification: _scrolled,
+                child: pages,
+              ),
+            ),
+            if (!covered)
+              ValueListenableBuilder<bool>(
+                valueListenable: recommendFullscreen,
+                builder: (context, fullscreen, _) => Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: fullscreen
+                      ? const SizedBox.shrink()
+                      : _PhoneDock(
+                          tabs: tabs,
+                          selected: _tab,
+                          badged: _badged,
+                          onTap: _tap,
+                          onSearch: () => _openSearch(),
+                        ),
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 

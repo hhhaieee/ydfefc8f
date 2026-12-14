@@ -491,6 +491,29 @@ class _PlaybackPageState extends State<PlaybackPage> {
     }
     final portraitStyle = widget.store.playbackPreferences.portraitStyleForWide;
     return switch (form) {
+      // 推荐沉浸刷剧：真平板（含 iPad）与手机一致走竖屏沉浸播放器，不进
+      // _padPage 退化成普通播放器。否则普通播放器的标题/追剧/锁/选集条会与
+      // RecommendPage 的「推荐 上滑换剧」顶栏叠在同一行，右上按钮重叠，观感
+      // 也变成「直接全屏、没有刷剧流」。点全屏仍由 _enterFeedFullscreen 接管。
+      //
+      // 严格限域、绝不影响 iPhone：判定用物理尺寸 shortestSide>=600（平板阈值，
+      // 与 formFactorOf 的 auto 判定一致），而不是 formFactor 本身。formFactor
+      // 可被用户在「显示模式」里手动设成 pad/window；若仅按 form 判定，iPhone
+      // 手动选 pad 模式也会命中本分支而改变原有表现。加尺寸 guard 后：
+      //  - 真 iPad（shortestSide>=600）→ 命中，走沉浸刷剧（本次修复目标）；
+      //  - iPhone（shortestSide 恒 <600，横竖屏皆然）→ 一律不命中，无论其显示
+      //    模式是 phone/pad/window，表现与改动前逐字节一致。
+      // 仅作用于 feedMode（推荐刷剧），常规点播的大屏行为完全不变。
+      FormFactor.pad || FormFactor.window
+          when widget.feedMode && MediaQuery.sizeOf(context).shortestSide >= 600 =>
+        PortraitPlayerPage(
+          store: widget.store,
+          handle: widget.handle,
+          onFullscreen: () => _enterFeedFullscreen(),
+          onShortcutFullscreen: () => _enterFeedFullscreen(),
+          onMiniWindow: mini,
+          feedMode: true,
+        ),
       FormFactor.pad || FormFactor.window => _padPage(context, mini),
       FormFactor.phone
           when _wideVideo &&
