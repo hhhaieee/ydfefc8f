@@ -594,7 +594,7 @@ class _RecommendPageState extends State<RecommendPage> {
                 warmer: _warmer,
               ),
             ),
-          // 顶部「推荐 ·上滑换剧」条。
+          // 顶部「推荐 上滑换剧」条。
           // 进入标准全屏播放器时隐藏，让全屏画面独占屏幕。
           if (!_fullscreen)
             Positioned(top: 0, left: 0, right: 0, child: _topBar(source)),
@@ -660,7 +660,7 @@ class _RecommendPageState extends State<RecommendPage> {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              tr('·上滑换剧'),
+              tr('上滑换剧'),
               style: const TextStyle(color: Colors.white70, fontSize: 12),
               overflow: TextOverflow.ellipsis,
             ),

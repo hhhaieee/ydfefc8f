@@ -838,17 +838,15 @@ class _ModulesPageState extends State<ModulesPage>
       required VoidCallback? onPressed,
       bool destructive = false,
     }) {
-      return Expanded(
-        child: FilledButton.tonalIcon(
-          style: FilledButton.styleFrom(
-            visualDensity: VisualDensity.compact,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            foregroundColor: destructive ? colors.error : null,
-          ),
-          onPressed: onPressed,
-          icon: Icon(icon, size: 16),
-          label: Text(label, style: const TextStyle(fontSize: 12)),
+      return FilledButton.tonalIcon(
+        style: FilledButton.styleFrom(
+          visualDensity: VisualDensity.compact,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          foregroundColor: destructive ? colors.error : null,
         ),
+        onPressed: onPressed,
+        icon: Icon(icon, size: 16),
+        label: Text(label, style: const TextStyle(fontSize: 12)),
       );
     }
 
@@ -884,16 +882,20 @@ class _ModulesPageState extends State<ModulesPage>
               const SizedBox(height: 6),
               Row(
                 children: [
-                  action(
-                    icon: Icons.power_settings_new_rounded,
-                    label: '批量启动',
-                    onPressed: hasSelection ? () => _batchSetEnabled(true) : null,
+                  Expanded(
+                    child: action(
+                      icon: Icons.power_settings_new_rounded,
+                      label: '批量启动',
+                      onPressed: hasSelection ? () => _batchSetEnabled(true) : null,
+                    ),
                   ),
                   const SizedBox(width: 6),
-                  action(
-                    icon: Icons.power_off_rounded,
-                    label: '批量停止',
-                    onPressed: hasSelection ? () => _batchSetEnabled(false) : null,
+                  Expanded(
+                    child: action(
+                      icon: Icons.power_off_rounded,
+                      label: '批量停止',
+                      onPressed: hasSelection ? () => _batchSetEnabled(false) : null,
+                    ),
                   ),
                 ],
               ),
