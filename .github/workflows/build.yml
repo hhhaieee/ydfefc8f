@@ -88,7 +88,10 @@ jobs:
 
   ios:
     needs: prepare
-    runs-on: macos-15-intel
+    # macos-15-intel 池长期分配不到机器（job 拿到 runner_id=0、零 step、15 分钟后被
+    # 系统 cancelled）。构建脚本只产出 iphoneos arm64、mpv 也是 arm64 交叉编译，
+    # 不依赖 Intel，改用机型更多、资源更充足的 arm64 公共 runner（macos-latest）。
+    runs-on: macos-latest
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -97,10 +100,8 @@ jobs:
       - *setup-flutter
       - name: Check Xcode and CocoaPods
         shell: bash
-        # macos-15-intel 上 Homebrew 已停止提供 bottle，brew install meson 会把
-        # openssl/cmake/python 等依赖从源码编译，曾连续卡死整场构建。
-        # 改用 pip 装 meson/ninja/cmake（有预编译 wheel，秒装），pkgconf 用
-        # 系统自带的 pkg-config 顶替，全程不调用 brew 装这些工具。
+        # 用 pip 装 meson/ninja/cmake（有预编译 wheel，秒装），不走 brew 源码编译，
+        # 避免偶发的构建卡死；pkgconf 用系统自带的 pkg-config 顶替。
         timeout-minutes: 20
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
