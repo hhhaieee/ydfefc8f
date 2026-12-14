@@ -1,4 +1,4 @@
 import 'app_language.dart';
 
-String get appName => tr('小果影视');
+String get appName => tr('星星夜剧');
 const appSlug = 'guoapp';

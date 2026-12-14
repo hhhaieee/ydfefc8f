@@ -440,9 +440,27 @@ class _RecommendPageState extends State<RecommendPage> {
     super.dispose();
   }
 
-  Future<void> _load({bool more = false, bool force = false}) async {
+  /// `context canceled` 是切 tab / 换源 / 冷启动并发时 active 请求被主动取消
+  /// 的内部信号，不是真实的加载失败。native 侧自身超时取消时 generation 未必
+  /// 变化，直接 error.toString() 会把英文原文显示成「context canceled」并卡住，
+  /// 必须手动点重试。这里静默重试一次：重试拿到新的 generation 与请求序号，
+  /// 不会再撞上 native 的陈旧请求保护。与 drama_feed.dart 的处理保持一致。
+  static const _cancelRetries = 1;
+  static bool _isCancellation(Object error) {
+    final text = error.toString().toLowerCase();
+    return text.contains('context canceled') ||
+        text.contains('context cancelled');
+  }
+
+  Future<void> _load({
+    bool more = false,
+    bool force = false,
+    int retries = 0,
+    bool skipGuard = false,
+  }) async {
     if (_sourceId.isEmpty) return;
-    if (more && (_loading || _more || !_hasMore)) return;
+    // 静默重试时 loading/more 尚未复位，跳过 guard 避免重试被自己挡掉。
+    if (more && !skipGuard && (_loading || _more || !_hasMore)) return;
     final generation = ++_generation;
     setState(() {
       _loading = !more;
@@ -497,6 +515,16 @@ class _RecommendPageState extends State<RecommendPage> {
       }
     } catch (error) {
       if (!mounted || generation != _generation) return;
+      if (_isCancellation(error) && retries < _cancelRetries) {
+        // 静默重试：保持 loading 态、不写 error，避免闪现 context canceled。
+        await _load(
+          more: more,
+          force: force,
+          retries: retries + 1,
+          skipGuard: true,
+        );
+        return;
+      }
       setState(() {
         _loading = _more = false;
         _error = error.toString();

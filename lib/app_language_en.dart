@@ -13,7 +13,7 @@ const englishTexts = <String, String>{
   '无法初始化 ExoPlayer': 'Unable to initialize ExoPlayer',
   'ExoPlayer 初始化失败: {0}': 'ExoPlayer failed to initialize: {0}',
   '播放出错': 'Playback error',
-  '小果影视': 'Xiaoguo Video',
+  '星星夜剧': 'Starry Night Drama',
   '无法创建文件': 'Unable to create file',
   '无法申请存储权限': 'Unable to request storage permission',
   '导出失败': 'Export failed',
