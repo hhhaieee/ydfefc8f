@@ -649,31 +649,40 @@ class AppShellState extends State<AppShell> {
   Widget _wide(Widget pages) {
     final roomy = MediaQuery.sizeOf(context).width >= 840;
     final expanded = roomy && widget.store.sideBarExpanded;
+    final body = Expanded(
+      child: RepaintBoundary(
+        child: Builder(
+          builder: (context) => MediaQuery.removePadding(
+            context: context,
+            removeLeft: true,
+            child: pages,
+          ),
+        ),
+      ),
+    );
+    // iPad 横屏推荐刷剧进入全屏时隐藏左侧栏，让播放器独占屏幕
+    // （与竖屏 dock / 手机端全屏隐藏一致）。仅真平板生效，桌面窗口不变。
+    final pad = AppScope.formFactorOf(context) == FormFactor.pad &&
+        MediaQuery.sizeOf(context).shortestSide >= 600;
     return Scaffold(
-      body: Row(
-        children: [
-          _SideBar(
-            tabs: _tabs,
-            selected: _tab,
-            expanded: expanded,
-            badged: _badged,
-            onSelect: _tap,
-            onToggle: roomy
-                ? () => widget.store.setSideBarExpanded(!expanded)
-                : null,
-          ),
-          Expanded(
-            child: RepaintBoundary(
-              child: Builder(
-                builder: (body) => MediaQuery.removePadding(
-                  context: body,
-                  removeLeft: true,
-                  child: pages,
-                ),
+      body: ValueListenableBuilder<bool>(
+        valueListenable: recommendFullscreen,
+        builder: (context, fullscreen, _) => Row(
+          children: [
+            if (!pad || !fullscreen)
+              _SideBar(
+                tabs: _tabs,
+                selected: _tab,
+                expanded: expanded,
+                badged: _badged,
+                onSelect: _tap,
+                onToggle: roomy
+                    ? () => widget.store.setSideBarExpanded(!expanded)
+                    : null,
               ),
-            ),
-          ),
-        ],
+            body,
+          ],
+        ),
       ),
     );
   }

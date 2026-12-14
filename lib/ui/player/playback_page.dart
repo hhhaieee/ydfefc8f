@@ -551,6 +551,24 @@ class _PlaybackPageState extends State<PlaybackPage> {
   Widget _padPage(BuildContext context, VoidCallback? mini) {
     final size = MediaQuery.sizeOf(context);
     if (_padFullscreen.value || size.width > size.height) {
+      // 真 iPad 横屏播放对齐 iPhone：用带「返回 + 标题 + 追剧书签」顶栏的
+      // LandscapePlayerPage，并锁定横屏（设备翻转到竖屏不反转播放器）。
+      // 严格限域：FormFactor.pad/window + 物理短边 >= 600 才是平板，
+      // iPhone 即便手动切到 pad 模式短边也 < 600，不命中本分支；桌面窗口
+      // 走原 PlayerPage 不变。竖屏、iPhone、电视均不受影响。
+      final form = AppScope.formFactorOf(context);
+      final isPad =
+          Platform.isIOS &&
+          (form == FormFactor.pad || form == FormFactor.window) &&
+          size.shortestSide >= 600;
+      if (isPad) {
+        return LandscapePlayerPage(
+          store: widget.store,
+          handle: widget.handle,
+          onMiniWindow: mini,
+          lockLandscape: true,
+        );
+      }
       return PlayerPage(
         store: widget.store,
         handle: widget.handle,

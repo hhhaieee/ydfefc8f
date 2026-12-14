@@ -47,6 +47,7 @@ class LandscapePlayerPage extends StatefulWidget {
     this.onExit,
     this.onMiniWindow,
     this.followSensor = true,
+    this.lockLandscape = false,
   });
   final LocalStore store;
   final PlaybackHandle handle;
@@ -56,6 +57,9 @@ class LandscapePlayerPage extends StatefulWidget {
   final VoidCallback? onExit;
   final bool followSensor;
   final VoidCallback? onMiniWindow;
+  /// iPad 常规横屏播放用：锁定横屏方向，设备翻转到竖屏时播放器仍保持横屏
+  /// （与 iPhone 横屏行为一致）。仅 iPad 横屏分支传 true，默认 false 不影响其它端。
+  final bool lockLandscape;
 
   @override
   State<LandscapePlayerPage> createState() => _LandscapePlayerPageState();
@@ -101,7 +105,12 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    if (widget.onFullscreen == null && widget.followSensor) {
+    if (widget.lockLandscape) {
+      // iPad 常规横屏播放：锁定横屏，物理翻转到竖屏也不反转播放器。
+      unawaited(
+        AppDevice.setPlayerOrientation(PlayerOrientation.lockedLandscape),
+      );
+    } else if (widget.onFullscreen == null && widget.followSensor) {
       unawaited(AppDevice.setPlayerOrientation(PlayerOrientation.auto));
     }
     _session.addListener(_bind);
