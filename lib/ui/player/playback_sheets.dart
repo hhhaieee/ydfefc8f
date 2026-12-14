@@ -9,6 +9,7 @@ import '../../media_controls.dart';
 import '../../models.dart';
 import '../../playback_preferences.dart';
 import '../../playback_session.dart';
+import '../app_scope.dart';
 import '../detail/source_switch_page.dart';
 import '../shell/app_shell.dart';
 import '../theme/app_theme.dart';
@@ -162,6 +163,8 @@ class PlaybackSettingsList extends StatelessWidget {
   }
 
   void _switchSource(BuildContext context) {
+    // 先让当前会话停播并释放，避免新片 push 上来后旧片仍在后台出声（双播放）。
+    session.stopForSourceSwitch();
     final navigator = Navigator.of(context);
     navigator.pop();
     unawaited(
@@ -170,6 +173,43 @@ class PlaybackSettingsList extends StatelessWidget {
         (_) => SourceSwitchPage(
           store: session.store,
           drama: session.detail.drama,
+        ),
+      ),
+    );
+  }
+
+  /// 推荐刷剧换模块源：停播当前会话后关闭设置面板，通知 RecommendPage 弹选源面板。
+  void _switchRecommendSource(BuildContext context) {
+    session.stopForSourceSwitch();
+    Navigator.of(context).pop();
+    recommendSwitchSource.value++;
+  }
+
+  /// 换源操作小按钮：图标 + 文字，紧贴「播放器」文字右侧。
+  Widget _sourceAction({
+    required BuildContext context,
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 15, color: Theme.of(context).colorScheme.primary),
+            const SizedBox(width: 3),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -204,18 +244,36 @@ class PlaybackSettingsList extends StatelessWidget {
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.open_in_new_rounded),
               title: Text(tr('播放器')),
-              subtitle: Text(
-                tr('当前：{0}', [specById(session.store.defaultPlayerKind).name]),
-                style: TextStyle(fontSize: 12, color: label.color),
+              subtitle: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Flexible(
+                    child: Text(
+                      tr('当前：{0}', [specById(session.store.defaultPlayerKind).name]),
+                      style: TextStyle(fontSize: 12, color: label.color),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (_canSwitchSource()) ...[
+                    const SizedBox(width: 2),
+                    _sourceAction(
+                      context: context,
+                      icon: Icons.travel_explore_rounded,
+                      label: tr('换源'),
+                      onTap: () => _switchSource(context),
+                    ),
+                  ],
+                  if (session.feedMode) ...[
+                    const SizedBox(width: 2),
+                    _sourceAction(
+                      context: context,
+                      icon: Icons.switch_video_rounded,
+                      label: tr('推荐换源'),
+                      onTap: () => _switchRecommendSource(context),
+                    ),
+                  ],
+                ],
               ),
-              trailing: _canSwitchSource()
-                  ? IconButton(
-                      tooltip: tr('换源播放'),
-                      onPressed: () => _switchSource(context),
-                      icon: const Icon(Icons.travel_explore_rounded),
-                      visualDensity: VisualDensity.compact,
-                    )
-                  : null,
               onTap: () {
                 Navigator.pop(context);
                 unawaited(openExternalPlayerPicker(

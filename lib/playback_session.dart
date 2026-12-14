@@ -623,6 +623,23 @@ class PlaybackSession extends ChangeNotifier {
 
   void pause() => _pause();
 
+  /// 换源前让本会话「让位」：彻底停住播放且不安排自动恢复/预热，
+  /// 避免新片播放页 push 上来后，栈里的旧会话仍在后台出声（双播放）。
+  /// 不 dispose——页面返回时仍会走自身 dispose 正常释放。
+  void stopForSourceSwitch() {
+    if (_closed) return;
+    _playIntent = false;
+    endBoost();
+    _cancelResumeWatchdog();
+    _cancelStandbyIdle();
+    _preloader.clear();
+    _dropStandby();
+    _dropQueuedNext();
+    unawaited(player.pause());
+    unawaited(saveProgress());
+    _notify();
+  }
+
   void _pause() {
     if (!_usable || !_playIntent) return;
     if (ready && player.state.playing) {

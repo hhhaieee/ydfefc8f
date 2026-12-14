@@ -252,6 +252,7 @@ class _RecommendPageState extends State<RecommendPage> {
     _fullscreen = recommendFullscreen.value;
     recommendActive.addListener(_onActiveChanged);
     recommendFullscreen.addListener(_onFullscreenChanged);
+    recommendSwitchSource.addListener(_onSwitchSourceRequest);
     // 初始 seed 用时间戳，保证每次进推荐页顺序都不同。
     _shuffleSeed = DateTime.now().microsecondsSinceEpoch;
     // 模块排序/卸载、站源开关、隐藏片源解锁都会 notify store，监听后同步刷新选源。
@@ -428,12 +429,24 @@ class _RecommendPageState extends State<RecommendPage> {
     setState(() => _fullscreen = recommendFullscreen.value);
   }
 
+  /// 播放设置面板「推荐换源」触发：先退出可能的全屏态，再弹出选源面板。
+  /// 延迟到帧后执行，确保触发方的设置面板已 pop、context 稳定。
+  void _onSwitchSourceRequest() {
+    if (!mounted || !recommendActive.value) return;
+    recommendFullscreen.value = false;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(_pickSource());
+    });
+  }
+
   @override
   void dispose() {
     _generation++;
     _b1Timer?.cancel();
     recommendActive.removeListener(_onActiveChanged);
     recommendFullscreen.removeListener(_onFullscreenChanged);
+    recommendSwitchSource.removeListener(_onSwitchSourceRequest);
     widget.store.removeListener(_onSourcesChanged);
     _resetWarm();
     _pages.dispose();
