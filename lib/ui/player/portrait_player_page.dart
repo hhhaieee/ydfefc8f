@@ -839,7 +839,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
             ),
           ),
         ),
-        // 顶部「推荐•上滑换剧」由 RecommendPage 的统一顶栏提供，
+        // 顶部「推荐 ·上滑换剧」由 RecommendPage 的统一顶栏提供，
         // 这里不再重复渲染，避免加载中/播放时出现两份。
         // 右侧竖排按钮。菜单项自身按显隐需求分别包裹 _chrome：
         // 常规菜单点屏显隐；横屏视频的全屏按钮常驻。

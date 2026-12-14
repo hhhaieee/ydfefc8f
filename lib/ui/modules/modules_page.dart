@@ -86,6 +86,9 @@ class _ModulesPageState extends State<ModulesPage>
   final _searchController = TextEditingController();
   var _query = '';
   var _detailFocused = false;
+  // 批量操作模式（仅手机端「已安装」页）：选中集合。
+  bool _batchMode = false;
+  final Set<String> _selected = {};
 
   LocalStore get _store => widget.store;
 
@@ -334,36 +337,131 @@ class _ModulesPageState extends State<ModulesPage>
       ? (value) => _toggle(module, value)
       : null;
 
-  /// 统计面板的「全启动 / 全关闭」：对当前所有已安装且可操作的模块批量设开关。
-  /// 过滤条件与单个开关 [_toggleFor] 保持一致（管理员、模块无错误、站源可用）。
-  Future<void> _toggleAll(bool value) async {
+  // ===== 批量操作（仅手机端「已安装」页）=====
+
+  /// 当前「已安装」页、经搜索过滤后的模块，供批量全选使用。
+  List<SourceModule> get _batchCandidates {
+    var modules = _arranged(
+      _modules ?? const <SourceModule>[],
+      _moving ?? [for (final site in SourceSite.allValues) site.id],
+    );
+    if (_query.trim().isNotEmpty) {
+      modules = modules
+          .where((m) => _matches(m.id, m.name, m.description))
+          .toList();
+    }
+    return modules;
+  }
+
+  /// 批量模式下实际可选（管理员、模块无错误、站源可用）的模块。
+  List<SourceModule> get _batchSelectable => _batchCandidates
+      .where(
+        (m) =>
+            _store.profile.admin &&
+            m.error.isEmpty &&
+            SourceSite.isAvailable(m.id),
+      )
+      .toList();
+
+  void _enterBatch() {
+    if (!_store.profile.admin) {
+      _show('需要管理员权限');
+      return;
+    }
+    setState(() {
+      _batchMode = true;
+      _selected.clear();
+    });
+  }
+
+  void _exitBatch() => setState(() {
+    _batchMode = false;
+    _selected.clear();
+  });
+
+  void _toggleSelected(String id) => setState(() {
+    if (!_selected.remove(id)) _selected.add(id);
+  });
+
+  void _selectAllCurrent() => setState(() {
+    final ids = _batchSelectable.map((m) => m.id).toList();
+    final allSelected = ids.isNotEmpty && ids.every(_selected.contains);
+    if (allSelected) {
+      _selected.removeAll(ids);
+    } else {
+      _selected.addAll(ids);
+    }
+  });
+
+  /// 批量启动/停止：仅对选中且状态不同的可操作模块生效，复用单开关的下载暂停策略。
+  Future<void> _batchSetEnabled(bool value) async {
     if (!_store.profile.admin) return;
     final repository = _repository;
-    final targets = (_modules ?? const <SourceModule>[])
-        .where(
-          (m) =>
-              m.error.isEmpty &&
-              SourceSite.isAvailable(m.id) &&
-              _store.sourceEnabled(m.id) != value,
-        )
+    final targets = _batchSelectable
+        .where((m) => _selected.contains(m.id) && _store.sourceEnabled(m.id) != value)
         .toList();
     if (targets.isEmpty) {
-      _show(value ? '所有模块都已启动' : '所有模块都已关闭');
+      _show(value ? '选中模块都已启动' : '选中模块都已关闭');
       return;
     }
     await saveSetting(context, () async {
       await _store.setSourcesEnabled(targets.map((m) => m.id), value);
-      // 全关闭时，和单个开关一样暂停这些站源的下载。
       if (!value && repository.supportsDownloads) {
         for (final module in targets) {
           await repository.controlDownloads('pauseSource', id: module.id);
         }
       }
     });
-    if (mounted)
-      _show(
-        value ? '已启动全部模块（${targets.length}）' : '已关闭全部模块（${targets.length}）',
-      );
+    if (mounted) {
+      _show(value ? '已启动 ${targets.length} 个模块' : '已关闭 ${targets.length} 个模块');
+      setState(() => _selected.clear());
+    }
+  }
+
+  Future<void> _batchUninstall() async {
+    if (!_store.profile.admin || _selected.isEmpty) return;
+    final targets = (_modules ?? const <SourceModule>[])
+        .where((m) => _selected.contains(m.id))
+        .toList();
+    if (targets.isEmpty) return;
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('卸载选中的 ${targets.length} 个模块？'),
+        content: const Text('各站源的追剧、观看记录和已下载视频会保留，但重新安装前不再显示，正在下载的集会暂停。'),
+        actions: [
+          FocusRing(
+            radius: 20,
+            child: TextButton(
+              autofocus: true,
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('取消'),
+            ),
+          ),
+          FocusRing(
+            radius: 20,
+            child: FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('批量卸载'),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (accepted != true || !mounted) return;
+    await _run(() async {
+      final repository = _repository;
+      for (final module in targets) {
+        if (repository.supportsDownloads && SourceSite.isAvailable(module.id)) {
+          await repository.controlDownloads('pauseSource', id: module.id);
+        }
+        await repository.uninstallModule(module.id);
+      }
+      if (mounted) {
+        _show('已卸载 ${targets.length} 个模块');
+        _selected.clear();
+      }
+    });
   }
 
   Future<void> _details(SourceModule module) => showDialog<void>(
@@ -404,14 +502,15 @@ class _ModulesPageState extends State<ModulesPage>
         ),
       );
 
-  Widget _list(List<Widget> children) => ListView.separated(
-    padding: AppScope.of(context).television
-        ? const EdgeInsets.fromLTRB(24, 8, televisionInset, 27)
-        : const EdgeInsets.fromLTRB(16, 8, 16, 24),
-    itemCount: children.length,
-    itemBuilder: (_, index) => children[index],
-    separatorBuilder: (_, _) => const SizedBox(height: 12),
-  );
+  Widget _list(List<Widget> children, {double extraBottom = 0}) =>
+      ListView.separated(
+        padding: AppScope.of(context).television
+            ? EdgeInsets.fromLTRB(24, 8, televisionInset, 27 + extraBottom)
+            : EdgeInsets.fromLTRB(16, 8, 16, 24 + extraBottom),
+        itemCount: children.length,
+        itemBuilder: (_, index) => children[index],
+        separatorBuilder: (_, _) => const SizedBox(height: 12),
+      );
 
   Future<void> _reorder(List<SourceModule> modules, int from, int to) async {
     final ids = [for (final module in modules) module.id];
@@ -474,6 +573,7 @@ class _ModulesPageState extends State<ModulesPage>
         latest[entry.id] = entry;
       }
     }
+    final inBatch = _batchMode && !AppScope.of(context).television;
     Widget card(SourceModule module, {bool dragHandle = false}) =>
         _InstalledCard(
           module: module,
@@ -482,17 +582,24 @@ class _ModulesPageState extends State<ModulesPage>
           onToggle: _toggleFor(module),
           admin: _store.profile.admin,
           dragHandle: dragHandle,
+          batchMode: inBatch,
+          selected: _selected.contains(module.id),
+          onSelect: inBatch && module.error.isEmpty && SourceSite.isAvailable(module.id)
+              ? () => _toggleSelected(module.id)
+              : null,
           onDetails: AppScope.of(context).television
               ? () => _menu(module, _updateFor(module, latest[module.id]))
               : () => _details(module),
           onUpdate: enabled ? () => _installIndexed(latest[module.id]!) : null,
           onUninstall: enabled ? () => _uninstall(module) : null,
         );
+    // 批量模式下禁用拖拽排序，改由勾选框接管右上角区域。
     final sortable =
         modules != null &&
         modules.length > 1 &&
         _store.profile.admin &&
         !_store.locked &&
+        !inBatch &&
         !AppScope.of(context).television;
     final header = [
       if (_error case final error?) _Note(error),
@@ -514,7 +621,7 @@ class _ModulesPageState extends State<ModulesPage>
         const _Note('还没有安装模块。站源以模块的形式提供，可以从在线仓库或手动安装。')
       else if (modules != null)
         for (final module in modules) card(module),
-    ]);
+    ], extraBottom: inBatch ? 132 : 0);
   }
 
   Widget _catalogTab({required bool bundled}) {
@@ -690,27 +797,122 @@ class _ModulesPageState extends State<ModulesPage>
       started: started,
       stopped: modules.length - started,
       admin: _store.profile.admin,
-      onToggleAll: _toggleAll,
+      batchMode: _batchMode,
+      onBatch: _batchMode ? _exitBatch : _enterBatch,
     );
   }
 
-  Widget _body() => Column(
+  Widget _body() => Stack(
     children: [
-      if (_busy) const LinearProgressIndicator(),
-      _searchField(),
-      Expanded(
-        child: TabBarView(
-          controller: _tabs,
-          children: [
-            _installedTab(),
-            _catalogTab(bundled: false),
-            _baibaoTab(),
-            _manualTab(),
-          ],
-        ),
+      Column(
+        children: [
+          if (_busy) const LinearProgressIndicator(),
+          _searchField(),
+          Expanded(
+            child: TabBarView(
+              controller: _tabs,
+              children: [
+                _installedTab(),
+                _catalogTab(bundled: false),
+                _baibaoTab(),
+                _manualTab(),
+              ],
+            ),
+          ),
+        ],
       ),
+      if (_batchMode && _tabs.index == 0) _batchActionBar(),
     ],
   );
+
+  /// 批量模式底部操作栏：已选数量、全选当前/全不选、批量启停与批量卸载。
+  Widget _batchActionBar() {
+    final colors = Theme.of(context).colorScheme;
+    final allSelected =
+        _batchSelectable.isNotEmpty &&
+        _batchSelectable.every((m) => _selected.contains(m.id));
+    final hasSelection = _selected.isNotEmpty;
+    Widget action({
+      required IconData icon,
+      required String label,
+      required VoidCallback? onPressed,
+      bool destructive = false,
+    }) {
+      return Expanded(
+        child: FilledButton.tonalIcon(
+          style: FilledButton.styleFrom(
+            visualDensity: VisualDensity.compact,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            foregroundColor: destructive ? colors.error : null,
+          ),
+          onPressed: onPressed,
+          icon: Icon(icon, size: 16),
+          label: Text(label, style: const TextStyle(fontSize: 12)),
+        ),
+      );
+    }
+
+    return Positioned(
+      left: 12,
+      right: 12,
+      bottom: 12,
+      child: Card(
+        elevation: 6,
+        color: colors.surfaceContainerHigh,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Text(
+                    '已选 ${_selected.length} 个',
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const Spacer(),
+                  TextButton(
+                    onPressed: _batchSelectable.isEmpty ? null : _selectAllCurrent,
+                    child: Text(allSelected ? '全不选' : '全选当前'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  action(
+                    icon: Icons.power_settings_new_rounded,
+                    label: '批量启动',
+                    onPressed: hasSelection ? () => _batchSetEnabled(true) : null,
+                  ),
+                  const SizedBox(width: 6),
+                  action(
+                    icon: Icons.power_off_rounded,
+                    label: '批量停止',
+                    onPressed: hasSelection ? () => _batchSetEnabled(false) : null,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              SizedBox(
+                width: double.infinity,
+                child: action(
+                  icon: Icons.delete_outline_rounded,
+                  label: '批量卸载',
+                  destructive: true,
+                  onPressed: hasSelection ? _batchUninstall : null,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 
   Widget _content() => switch (_tabs.index) {
     0 => _installedTab(),
@@ -1224,6 +1426,9 @@ class _InstalledCard extends StatelessWidget {
     required this.onUpdate,
     required this.onUninstall,
     this.dragHandle = false,
+    this.batchMode = false,
+    this.selected = false,
+    this.onSelect,
   });
   final SourceModule module;
   final ModuleIndexEntry? update;
@@ -1234,6 +1439,9 @@ class _InstalledCard extends StatelessWidget {
   final VoidCallback? onUpdate;
   final VoidCallback? onUninstall;
   final bool dragHandle;
+  final bool batchMode;
+  final bool selected;
+  final VoidCallback? onSelect;
 
   @override
   Widget build(BuildContext context) {
@@ -1260,16 +1468,24 @@ class _InstalledCard extends StatelessWidget {
       ],
       trailing: television
           ? null
+          : batchMode
+          ? FocusRing(
+              radius: 20,
+              child: Checkbox(
+                value: selected,
+                onChanged: onSelect == null ? null : (_) => onSelect!(),
+              ),
+            )
           : FocusRing(
               radius: 20,
               child: Switch(value: enabled, onChanged: onToggle),
             ),
-      onTap: onDetails,
+      onTap: batchMode ? (onSelect ?? onDetails) : onDetails,
       leading: [
         if (!television && _accountAvailable(module.id))
           SourceAccountButton(source: module.id, admin: admin, style: _cardButton(colors)),
       ],
-      actions: television
+      actions: television || batchMode
           ? const []
           : [
               if (update != null) ...[
@@ -1823,20 +2039,22 @@ class _Note extends StatelessWidget {
   );
 }
 
-/// 已安装模块的实时统计面板：总数 / 已启动 / 未启动，附带全启动 / 全关闭。
+/// 已安装模块的实时统计面板：总数 / 已启动 / 未启动，附带批量入口开关。
 class _StatsPanel extends StatelessWidget {
   const _StatsPanel({
     required this.total,
     required this.started,
     required this.stopped,
     required this.admin,
-    required this.onToggleAll,
+    required this.batchMode,
+    required this.onBatch,
   });
   final int total;
   final int started;
   final int stopped;
   final bool admin;
-  final Future<void> Function(bool value) onToggleAll;
+  final bool batchMode;
+  final VoidCallback onBatch;
 
   @override
   Widget build(BuildContext context) {
@@ -1852,11 +2070,6 @@ class _StatsPanel extends StatelessWidget {
       color: colors.onSurfaceVariant,
       height: 1.2,
     );
-    // 单个按钮点击切换：有未启动模块则「全启动」，全部启动后则「全关闭」。
-    final canStart = stopped > 0;
-    final canStop = !canStart && started > 0;
-    final toggleTarget = canStart;
-    final toggleEnabled = admin && (canStart || canStop);
     Widget cell(int value, String label, Color color) => Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.center,
@@ -1883,23 +2096,23 @@ class _StatsPanel extends StatelessWidget {
             _divider(colors),
             cell(stopped, '未启动', colors.onSurfaceVariant),
             _divider(colors),
-            // 单个按钮：点一下全启动，全部启动后再点一下全关闭。
+            // 批量入口：清单图标进入批量；批量中变对勾，点击完成退出。
             Tooltip(
               message: !admin
                   ? '需要管理员权限'
-                  : canStart
-                  ? '全启动模块'
-                  : '关闭全部模块',
+                  : batchMode
+                  ? '完成批量'
+                  : '批量操作',
               child: SizedBox(
                 width: 34,
                 child: IconButton(
                   icon: Icon(
-                    canStart
-                        ? Icons.power_settings_new_rounded
-                        : Icons.power_off_rounded,
+                    batchMode
+                        ? Icons.check_rounded
+                        : Icons.checklist_rounded,
                     size: 18,
                   ),
-                  color: colors.tertiary,
+                  color: batchMode ? colors.primary : colors.tertiary,
                   disabledColor: colors.onSurfaceVariant.withValues(
                     alpha: 0.35,
                   ),
@@ -1908,9 +2121,7 @@ class _StatsPanel extends StatelessWidget {
                     width: 34,
                     height: 34,
                   ),
-                  onPressed: toggleEnabled
-                      ? () => onToggleAll(toggleTarget)
-                      : null,
+                  onPressed: admin ? onBatch : null,
                 ),
               ),
             ),
