@@ -60,7 +60,15 @@ List<SourceModule> _arranged(List<SourceModule> modules, List<String> order) {
   return [for (final id in order) ?byId.remove(id), ...byId.values];
 }
 
-const _tabLabels = ['已安装', '在线仓库', '百宝袋', '手动'];
+// 前三个 tab 都是「已安装」的子集视图，共用同一套批量操作。
+const _tabIndexInstalled = 0;
+const _tabIndexNormal = 1;
+const _tabIndexAdult = 2;
+const _tabIndexOnline = 3;
+const _tabIndexBaibao = 4;
+
+// 从左到右：已安装（全部）/普通（非限制）/限制（限制级）/在线仓库/百宝袋/手动。
+const _tabLabels = ['已安装', '普通', '限制', '在线仓库', '百宝袋', '手动'];
 
 class _ModulesPageState extends State<ModulesPage>
     with SingleTickerProviderStateMixin {
@@ -86,9 +94,10 @@ class _ModulesPageState extends State<ModulesPage>
   final _searchController = TextEditingController();
   var _query = '';
   var _detailFocused = false;
-  // 批量操作模式（仅手机端「已安装」页）：选中集合。
+  // 批量操作模式（手机端「已安装 / 普通 / 限制」页）：选中集合。
   bool _batchMode = false;
   final Set<String> _selected = {};
+  int _lastTabIndex = 0;
 
   LocalStore get _store => widget.store;
 
@@ -119,11 +128,13 @@ class _ModulesPageState extends State<ModulesPage>
   }
 
   void _tabChanged() {
-    if (_tabs.indexIsChanging) return;
-    // 离开「已安装」tab 时自动退出批量，避免批量态残留、无法退出。
-    if (_batchMode && _tabs.index != 0) {
-      _batchMode = false;
+    if (_tabs.indexIsChanging || _tabs.index == _lastTabIndex) return;
+    _lastTabIndex = _tabs.index;
+    // 切换 tab 时清空已选，避免其它子页的选中项被批量启停/卸载误操作。
+    // 离开已安装类 tab（已安装/普通/限制）再退出批量，避免批量态残留、无法退出。
+    if (_batchMode) {
       _selected.clear();
+      if (_tabs.index > _tabIndexAdult) _batchMode = false;
     }
     setState(() {});
   }
@@ -343,14 +354,27 @@ class _ModulesPageState extends State<ModulesPage>
       ? (value) => _toggle(module, value)
       : null;
 
-  // ===== 批量操作（仅手机端「已安装」页）=====
+  // ===== 批量操作（手机端「已安装 / 普通 / 限制」页）=====
 
-  /// 当前「已安装」页、经搜索过滤后的模块，供批量全选使用。
+  /// 已安装类 tab 的限制级过滤：null=全部（已安装），false=普通，true=限制。
+  /// 在线仓库/百宝袋/手动不展示已安装列表，返回 null 不会被使用。
+  bool? get _installedTabAdultFilter => switch (_tabs.index) {
+    _tabIndexNormal => false,
+    _tabIndexAdult => true,
+    _ => null,
+  };
+
+  /// 当前已安装类 tab、经分级与搜索过滤后的模块，供列表与批量全选使用。
+  /// 三个 tab 共用：普通只看非限制级，限制只看限制级，已安装看全部。
   List<SourceModule> get _batchCandidates {
     var modules = _arranged(
       _modules ?? const <SourceModule>[],
       _moving ?? [for (final site in SourceSite.allValues) site.id],
     );
+    final adultFilter = _installedTabAdultFilter;
+    if (adultFilter != null) {
+      modules = modules.where((m) => m.adult == adultFilter).toList();
+    }
     if (_query.trim().isNotEmpty) {
       modules = modules
           .where((m) => _matches(m.id, m.name, m.description))
@@ -557,7 +581,7 @@ class _ModulesPageState extends State<ModulesPage>
     ],
   );
 
-  Widget _installedTab() {
+  Widget _installedTab({bool? adultFilter}) {
     var modules = switch (_modules) {
       final loaded? => _arranged(
         loaded,
@@ -565,6 +589,10 @@ class _ModulesPageState extends State<ModulesPage>
       ),
       null => null,
     };
+    // 普通/限制 tab 只看对应分级；已安装 tab 看全部。
+    if (modules != null && adultFilter != null) {
+      modules = modules.where((m) => m.adult == adultFilter).toList();
+    }
     if (modules != null && _query.trim().isNotEmpty) {
       modules = modules
           .where((m) => _matches(m.id, m.name, m.description))
@@ -600,7 +628,9 @@ class _ModulesPageState extends State<ModulesPage>
           onUninstall: enabled ? () => _uninstall(module) : null,
         );
     // 批量模式下禁用拖拽排序，改由勾选框接管右上角区域。
+    // 普通/限制是过滤子集，排序会破坏全局顺序，故仅在「已安装」全量 tab 可拖拽。
     final sortable =
+        adultFilter == null &&
         modules != null &&
         modules.length > 1 &&
         _store.profile.admin &&
@@ -760,12 +790,12 @@ class _ModulesPageState extends State<ModulesPage>
   }
 
   Widget? _refreshButton() => switch (_tabs.index) {
-    1 => BarButton(
+    _tabIndexOnline => BarButton(
       icon: Icons.refresh_rounded,
       tooltip: '刷新',
       onPressed: _index == null && _indexError == null ? null : _loadIndex,
     ),
-    2 => BarButton(
+    _tabIndexBaibao => BarButton(
       icon: Icons.refresh_rounded,
       tooltip: '刷新',
       onPressed: _baibaoIndex == null && _baibaoIndexError == null
@@ -804,7 +834,7 @@ class _ModulesPageState extends State<ModulesPage>
       stopped: modules.length - started,
       admin: _store.profile.admin,
       batchMode: _batchMode,
-      canBatch: _tabs.index == 0,
+      canBatch: _tabs.index <= _tabIndexAdult,
       onBatch: _batchMode ? _exitBatch : _enterBatch,
     );
   }
@@ -820,6 +850,8 @@ class _ModulesPageState extends State<ModulesPage>
               controller: _tabs,
               children: [
                 _installedTab(),
+                _installedTab(adultFilter: false),
+                _installedTab(adultFilter: true),
                 _catalogTab(bundled: false),
                 _baibaoTab(),
                 _manualTab(),
@@ -828,7 +860,7 @@ class _ModulesPageState extends State<ModulesPage>
           ),
         ],
       ),
-      if (_batchMode && _tabs.index == 0) _batchActionBar(),
+      if (_batchMode && _tabs.index <= _tabIndexAdult) _batchActionBar(),
     ],
   );
 
@@ -924,9 +956,11 @@ class _ModulesPageState extends State<ModulesPage>
   }
 
   Widget _content() => switch (_tabs.index) {
-    0 => _installedTab(),
-    1 => _catalogTab(bundled: false),
-    2 => _baibaoTab(),
+    _tabIndexInstalled => _installedTab(),
+    _tabIndexNormal => _installedTab(adultFilter: false),
+    _tabIndexAdult => _installedTab(adultFilter: true),
+    _tabIndexOnline => _catalogTab(bundled: false),
+    _tabIndexBaibao => _baibaoTab(),
     _ => _manualTab(),
   };
 

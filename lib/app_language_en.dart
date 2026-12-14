@@ -333,6 +333,7 @@ const englishTexts = <String, String>{
   '换源播放': 'Play from another source',
   '换源': 'Switch source',
   '推荐换源': 'Switch feed source',
+  '推荐源': 'Feed source',
   '正在其他模块搜索': 'Searching other sources',
   '其他模块没有找到这部影片': 'This title was not found in other sources',
   '下载选集': 'Download episodes',

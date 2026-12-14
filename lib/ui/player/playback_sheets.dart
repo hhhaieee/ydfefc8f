@@ -185,6 +185,57 @@ class PlaybackSettingsList extends StatelessWidget {
     recommendSwitchSource.value++;
   }
 
+  /// 一行内的等宽动作卡片：竖排「图标 + 标题（+ 可选副标题）」，整块可点，
+  /// 用 Expanded 让多个入口平分并占满整行。用于 播放器 / 换源 / 推荐源。
+  Widget _gridAction({
+    required BuildContext context,
+    required IconData icon,
+    required String label,
+    String? subtitle,
+    required VoidCallback onTap,
+  }) {
+    final colors = Theme.of(context).colorScheme;
+    return Expanded(
+      child: Material(
+        color: colors.surfaceContainerHighest.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(14),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(14),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 6),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, size: 24, color: colors.primary),
+                const SizedBox(height: 8),
+                Text(
+                  label,
+                  style: TextStyle(fontSize: 14, color: colors.onSurface),
+                  textAlign: TextAlign.center,
+                ),
+                if (subtitle != null && subtitle.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    subtitle,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: colors.onSurfaceVariant,
+                    ),
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: session,
@@ -210,41 +261,41 @@ class PlaybackSettingsList extends StatelessWidget {
           ),
           if (Platform.isIOS && !session.audio) ...[
             const SizedBox(height: 8),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.open_in_new_rounded),
-              title: Text(tr('播放器')),
-              // 副标题只留当前播放器名；换源/推荐换源改为下面同款大小的独立行。
-              subtitle: Text(
-                tr('当前：{0}', [specById(session.store.defaultPlayerKind).name]),
-                style: TextStyle(fontSize: 12, color: label.color),
-              ),
-              onTap: () {
-                Navigator.pop(context);
-                unawaited(openExternalPlayerPicker(
-                  context,
-                  store: session.store,
-                  session: session,
-                  onFailure: onFailure,
-                ));
-              },
+            // 播放器 / 换源 / 推荐 三个入口同一行、等宽占满整行。
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _gridAction(
+                  context: context,
+                  icon: Icons.open_in_new_rounded,
+                  label: tr('播放器'),
+                  subtitle: specById(session.store.defaultPlayerKind).name,
+                  onTap: () {
+                    Navigator.pop(context);
+                    unawaited(openExternalPlayerPicker(
+                      context,
+                      store: session.store,
+                      session: session,
+                      onFailure: onFailure,
+                    ));
+                  },
+                ),
+                if (_canSwitchSource())
+                  _gridAction(
+                    context: context,
+                    icon: Icons.travel_explore_rounded,
+                    label: tr('换源'),
+                    onTap: () => _switchSource(context),
+                  ),
+                if (session.feedMode)
+                  _gridAction(
+                    context: context,
+                    icon: Icons.switch_video_rounded,
+                    label: tr('推荐源'),
+                    onTap: () => _switchRecommendSource(context),
+                  ),
+              ],
             ),
-            // 换源/推荐换源与「播放器」同级，做成一样大的独立行
-            // （大图标 + 标题 + 整行可点），iPhone/iPad 一致。
-            if (_canSwitchSource())
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.travel_explore_rounded),
-                title: Text(tr('换源')),
-                onTap: () => _switchSource(context),
-              ),
-            if (session.feedMode)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.switch_video_rounded),
-                title: Text(tr('推荐换源')),
-                onTap: () => _switchRecommendSource(context),
-              ),
           ],
           const SizedBox(height: 18),
           Text(tr('清晰度'), style: label),

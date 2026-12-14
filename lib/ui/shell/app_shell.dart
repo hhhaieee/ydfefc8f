@@ -237,12 +237,15 @@ class AppShellState extends State<AppShell> {
       // 用「找剧」FindPage 聚合 历史/追剧/限制级历史/限制级追剧。
       final landscape =
           MediaQuery.orientationOf(context) == Orientation.landscape;
+      // 横屏左侧栏从上到下：首页、推荐、找剧(追剧)、我的、搜索。
+      // 搜索由竖屏的独立圆钮改为侧栏末项，顺序与手机 dock 一致；
+      // 竖屏 landscape=false 时不加搜索项，顺序不受影响。
       return [
         AppTab.explore,
         if (showRecommend) AppTab.recommend,
-        if (landscape) AppTab.search,
         AppTab.find,
         AppTab.mine,
+        if (landscape) AppTab.search,
       ];
     }
     // 桌面窗口保持左侧栏 + 侧栏搜索项（find 聚合不变）。
