@@ -6,8 +6,10 @@ import 'package:flutter/material.dart';
 import '../../app_language.dart';
 import '../../external_player.dart';
 import '../../media_controls.dart';
+import '../../models.dart';
 import '../../playback_preferences.dart';
 import '../../playback_session.dart';
+import '../detail/source_switch_page.dart';
 import '../shell/app_shell.dart';
 import '../theme/app_theme.dart';
 import 'cast_page.dart';
@@ -150,6 +152,29 @@ class PlaybackSettingsList extends StatelessWidget {
     }
   }
 
+  /// 是否存在可用于换源的其它同类模块（已启用、非当前模块、成人属性一致）。
+  bool _canSwitchSource() {
+    final source = session.detail.drama.source;
+    final adult = SourceSite.isAdult(source);
+    return session.store.sources.any(
+      (site) => site.id != source && site.adult == adult,
+    );
+  }
+
+  void _switchSource(BuildContext context) {
+    final navigator = Navigator.of(context);
+    navigator.pop();
+    unawaited(
+      openPage<void>(
+        navigator.context,
+        (_) => SourceSwitchPage(
+          store: session.store,
+          drama: session.detail.drama,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: session,
@@ -183,6 +208,14 @@ class PlaybackSettingsList extends StatelessWidget {
                 tr('当前：{0}', [specById(session.store.defaultPlayerKind).name]),
                 style: TextStyle(fontSize: 12, color: label.color),
               ),
+              trailing: _canSwitchSource()
+                  ? IconButton(
+                      tooltip: tr('换源播放'),
+                      onPressed: () => _switchSource(context),
+                      icon: const Icon(Icons.travel_explore_rounded),
+                      visualDensity: VisualDensity.compact,
+                    )
+                  : null,
               onTap: () {
                 Navigator.pop(context);
                 unawaited(openExternalPlayerPicker(
