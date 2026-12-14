@@ -119,7 +119,13 @@ class _ModulesPageState extends State<ModulesPage>
   }
 
   void _tabChanged() {
-    if (!_tabs.indexIsChanging) setState(() {});
+    if (_tabs.indexIsChanging) return;
+    // 离开「已安装」tab 时自动退出批量，避免批量态残留、无法退出。
+    if (_batchMode && _tabs.index != 0) {
+      _batchMode = false;
+      _selected.clear();
+    }
+    setState(() {});
   }
 
   Future<void> _refresh() async {
@@ -798,6 +804,7 @@ class _ModulesPageState extends State<ModulesPage>
       stopped: modules.length - started,
       admin: _store.profile.admin,
       batchMode: _batchMode,
+      canBatch: _tabs.index == 0,
       onBatch: _batchMode ? _exitBatch : _enterBatch,
     );
   }
@@ -2049,6 +2056,7 @@ class _StatsPanel extends StatelessWidget {
     required this.stopped,
     required this.admin,
     required this.batchMode,
+    required this.canBatch,
     required this.onBatch,
   });
   final int total;
@@ -2056,6 +2064,8 @@ class _StatsPanel extends StatelessWidget {
   final int stopped;
   final bool admin;
   final bool batchMode;
+  // 仅在「已安装」tab 显示批量入口；其他 tab 隐藏按钮与分隔线。
+  final bool canBatch;
   final VoidCallback onBatch;
 
   @override
@@ -2097,36 +2107,38 @@ class _StatsPanel extends StatelessWidget {
             cell(started, '已启动', colors.tertiary),
             _divider(colors),
             cell(stopped, '未启动', colors.onSurfaceVariant),
-            _divider(colors),
-            // 批量入口：清单图标进入批量；批量中变对勾，点击完成退出。
-            Tooltip(
-              message: !admin
-                  ? '需要管理员权限'
-                  : batchMode
-                  ? '完成批量'
-                  : '批量操作',
-              child: SizedBox(
-                width: 34,
-                child: IconButton(
-                  icon: Icon(
-                    batchMode
-                        ? Icons.check_rounded
-                        : Icons.checklist_rounded,
-                    size: 18,
+            // 批量入口仅「已安装」tab 可用：清单图标进入批量，批量中变对勾退出。
+            if (canBatch) ...[
+              _divider(colors),
+              Tooltip(
+                message: !admin
+                    ? '需要管理员权限'
+                    : batchMode
+                    ? '完成批量'
+                    : '批量操作',
+                child: SizedBox(
+                  width: 34,
+                  child: IconButton(
+                    icon: Icon(
+                      batchMode
+                          ? Icons.check_rounded
+                          : Icons.checklist_rounded,
+                      size: 18,
+                    ),
+                    color: batchMode ? colors.primary : colors.tertiary,
+                    disabledColor: colors.onSurfaceVariant.withValues(
+                      alpha: 0.35,
+                    ),
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints.tightFor(
+                      width: 34,
+                      height: 34,
+                    ),
+                    onPressed: admin ? onBatch : null,
                   ),
-                  color: batchMode ? colors.primary : colors.tertiary,
-                  disabledColor: colors.onSurfaceVariant.withValues(
-                    alpha: 0.35,
-                  ),
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints.tightFor(
-                    width: 34,
-                    height: 34,
-                  ),
-                  onPressed: admin ? onBatch : null,
                 ),
               ),
-            ),
+            ],
           ],
         ),
       ),

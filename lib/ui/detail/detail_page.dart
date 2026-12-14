@@ -27,6 +27,7 @@ import '../widgets/motion/motion_widgets.dart';
 import '../widgets/pull_refresh.dart';
 import '../widgets/status_view.dart';
 import 'season_strip.dart';
+import 'source_switch_page.dart';
 import 'television_detail.dart';
 
 class _Metrics {
@@ -238,6 +239,22 @@ class _DetailPageState extends State<DetailPage> {
       context,
     ).showSnackBar(SnackBar(content: Text(details.error!)));
   }
+
+  /// 是否存在可用于换源的其它同类模块（已启用、非当前模块、成人属性一致）。
+  bool get _canSwitchSource {
+    final store = widget.store;
+    final adult = SourceSite.isAdult(widget.drama.source);
+    return store.sources.any(
+      (site) => site.id != widget.drama.source && site.adult == adult,
+    );
+  }
+
+  void _switchSource() => unawaited(
+    openPage<void>(
+      context,
+      (_) => SourceSwitchPage(store: widget.store, drama: _details!.drama),
+    ),
+  );
 
   double _startAt(int index, {required bool resume}) {
     final watch = _details!.watch;
@@ -1048,6 +1065,21 @@ class _DetailPageState extends State<DetailPage> {
                       drama: details.drama,
                       height: m.follow,
                     ),
+                    if (_canSwitchSource)
+                      FilledButton.tonalIcon(
+                        onPressed: _switchSource,
+                        style: FilledButton.styleFrom(
+                          minimumSize: Size(0, m.follow),
+                          padding: EdgeInsets.symmetric(
+                            horizontal: m.follow / 3,
+                          ),
+                        ),
+                        icon: const Icon(Icons.travel_explore_rounded),
+                        label: Text(
+                          tr('换源播放'),
+                          style: TextStyle(fontSize: m.follow >= 44 ? 15 : 14),
+                        ),
+                      ),
                     if (widget.store.canManageOtherFollows)
                       FocusRing(
                         radius: m.follow / 2,
