@@ -262,39 +262,44 @@ class PlaybackSettingsList extends StatelessWidget {
           if (Platform.isIOS && !session.audio) ...[
             const SizedBox(height: 8),
             // 播放器 / 换源 / 推荐 三个入口同一行、等宽占满整行。
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _gridAction(
-                  context: context,
-                  icon: Icons.open_in_new_rounded,
-                  label: tr('播放器'),
-                  subtitle: specById(session.store.defaultPlayerKind).name,
-                  onTap: () {
-                    Navigator.pop(context);
-                    unawaited(openExternalPlayerPicker(
-                      context,
-                      store: session.store,
-                      session: session,
-                      onFailure: onFailure,
-                    ));
-                  },
-                ),
-                if (_canSwitchSource())
+            // 必须包 IntrinsicHeight：Row 在 ListView（垂直高度无界）里用
+            // stretch 交叉轴会给子项传入无穷高，导致 BoxConstraints 断言失败、
+            // 整段设置面板从此处起不再渲染（只剩倍速且能一直空滑）。
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
                   _gridAction(
                     context: context,
-                    icon: Icons.travel_explore_rounded,
-                    label: tr('换源'),
-                    onTap: () => _switchSource(context),
+                    icon: Icons.open_in_new_rounded,
+                    label: tr('播放器'),
+                    subtitle: specById(session.store.defaultPlayerKind).name,
+                    onTap: () {
+                      Navigator.pop(context);
+                      unawaited(openExternalPlayerPicker(
+                        context,
+                        store: session.store,
+                        session: session,
+                        onFailure: onFailure,
+                      ));
+                    },
                   ),
-                if (session.feedMode)
-                  _gridAction(
-                    context: context,
-                    icon: Icons.switch_video_rounded,
-                    label: tr('推荐源'),
-                    onTap: () => _switchRecommendSource(context),
-                  ),
-              ],
+                  if (_canSwitchSource())
+                    _gridAction(
+                      context: context,
+                      icon: Icons.travel_explore_rounded,
+                      label: tr('换源'),
+                      onTap: () => _switchSource(context),
+                    ),
+                  if (session.feedMode)
+                    _gridAction(
+                      context: context,
+                      icon: Icons.switch_video_rounded,
+                      label: tr('推荐源'),
+                      onTap: () => _switchRecommendSource(context),
+                    ),
+                ],
+              ),
             ),
           ],
           const SizedBox(height: 18),

@@ -51,6 +51,10 @@ Future<T?> showChoicePanel<T>({
   required T? selected,
   required ChoiceGrid grid,
   ChoiceAction? action,
+  // 大屏改用右侧 dialog 而非锚定面板。用于调用方 context 是全屏 Scaffold
+  // （锚点 bottom≈屏高）导致 showAnchoredPanel 算出可用高度为 0、面板不可见的
+  // 场景，例如推荐刷剧全屏覆盖时从播放设置触发的换源。
+  bool useDialog = false,
 }) {
   final form = AppScope.formFactorOf(context);
   Widget panel(BuildContext context) => _ChoicePanel<T>(
@@ -77,6 +81,44 @@ Future<T?> showChoicePanel<T>({
         builder: panel,
       );
     case FormFactor.pad || FormFactor.window:
+      if (useDialog) {
+        return showGeneralDialog<T>(
+          context: context,
+          barrierDismissible: true,
+          barrierLabel: MaterialLocalizations.of(
+            context,
+          ).modalBarrierDismissLabel,
+          barrierColor: const Color(0x33000000),
+          transitionDuration: const Duration(milliseconds: 180),
+          pageBuilder: (context, _, _) => Align(
+            alignment: Alignment.centerRight,
+            child: Material(
+              color: Theme.of(context).colorScheme.surfaceContainerHigh,
+              elevation: 6,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+                side: BorderSide(
+                  color: Theme.of(context).colorScheme.outlineVariant,
+                ),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: SizedBox(
+                width: grid.wideWidth,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 640),
+                  child: panel(context),
+                ),
+              ),
+            ),
+          ),
+          transitionBuilder: (_, animation, _, child) => SlideTransition(
+            position: Tween(begin: const Offset(1, 0), end: Offset.zero).animate(
+              CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
+            ),
+            child: child,
+          ),
+        );
+      }
       return showAnchoredPanel<T>(
         context: context,
         width: grid.wideWidth,

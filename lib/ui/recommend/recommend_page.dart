@@ -434,9 +434,14 @@ class _RecommendPageState extends State<RecommendPage> {
   void _onSwitchSourceRequest() {
     if (!mounted || !recommendActive.value) return;
     recommendFullscreen.value = false;
+    // 退出全屏会重建播放器树（PlaybackPage ↔ RecommendPage），面板要等这轮
+    // 重建结束、context 稳定后再弹，否则锚点/context 失效导致换源看似无效。
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      unawaited(_pickSource());
+      if (!mounted || !context.mounted) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !context.mounted) return;
+        unawaited(_pickSource());
+      });
     });
   }
 
@@ -573,6 +578,10 @@ class _RecommendPageState extends State<RecommendPage> {
       ],
       selected: _sourceId,
       grid: ChoiceGrid.sources,
+      // 推荐刷剧页常被PlaybackPage全屏覆盖，此时本页 context 是全屏 Scaffold，
+      // showAnchoredPanel 锚点 bottom≈屏高会算出面板高度为0（不可见）。大屏统一
+      // 从右侧 dialog 弹出，避免锚点失效；手机端仍走底部面板不受影响。
+      useDialog: true,
     );
     if (value == null || !mounted) return;
     _selectSource(value);

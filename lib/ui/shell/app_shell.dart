@@ -525,7 +525,7 @@ class AppShellState extends State<AppShell> {
         FormFactor.pad => MediaQuery.orientationOf(context) ==
                 Orientation.portrait
             ? _padDockShell(pages, tabs, covered)
-            : _wide(pages),
+            : _wide(pages, covered: covered),
         FormFactor.window => _wide(pages),
         FormFactor.television => Scaffold(
           body: SafeArea(
@@ -646,7 +646,7 @@ class AppShellState extends State<AppShell> {
     );
   }
 
-  Widget _wide(Widget pages) {
+  Widget _wide(Widget pages, {bool covered = false}) {
     final roomy = MediaQuery.sizeOf(context).width >= 840;
     final expanded = roomy && widget.store.sideBarExpanded;
     final body = Expanded(
@@ -660,8 +660,9 @@ class AppShellState extends State<AppShell> {
         ),
       ),
     );
-    // iPad 横屏推荐刷剧进入全屏时隐藏左侧栏，让播放器独占屏幕
-    // （与竖屏 dock / 手机端全屏隐藏一致）。仅真平板生效，桌面窗口不变。
+    // iPad 横屏：推荐刷剧进入全屏、或点进详情页时隐藏左侧栏，让播放器/
+    // 详情页独占屏幕（与竖屏 dock / 手机端 covered 隐藏一致）。
+    // 仅真平板生效（covered 默认 false，桌面窗口调用的 _wide 不受影响）。
     final pad = AppScope.formFactorOf(context) == FormFactor.pad &&
         MediaQuery.sizeOf(context).shortestSide >= 600;
     return Scaffold(
@@ -669,14 +670,19 @@ class AppShellState extends State<AppShell> {
         valueListenable: recommendFullscreen,
         builder: (context, fullscreen, _) => Row(
           children: [
-            if (!pad || !fullscreen)
+            if (!pad || (!fullscreen && !covered))
               _SideBar(
                 tabs: _tabs,
                 selected: _tab,
-                expanded: expanded,
+                // iPad 横屏侧栏紧凑化：固定显示图标+名称、去掉三条杠折叠按钮。
+                // 桌面窗口保持原可折叠行为。
+                expanded: pad ? true : expanded,
+                rail: pad,
                 badged: _badged,
                 onSelect: _tap,
-                onToggle: roomy
+                onToggle: pad
+                    ? null
+                    : roomy
                     ? () => widget.store.setSideBarExpanded(!expanded)
                     : null,
               ),
@@ -747,6 +753,7 @@ class _SideBar extends StatefulWidget {
     required this.badged,
     required this.onSelect,
     this.onToggle,
+    this.rail = false,
   });
   final List<AppTab> tabs;
   final AppTab selected;
@@ -754,6 +761,8 @@ class _SideBar extends StatefulWidget {
   final Widget Function(AppTab tab, Widget icon) badged;
   final ValueChanged<AppTab> onSelect;
   final VoidCallback? onToggle;
+  /// iPad 横屏紧凑侧栏：固定显示图标+名称、去掉三条杠折叠按钮、收窄宽度。
+  final bool rail;
 
   @override
   State<_SideBar> createState() => _SideBarState();
@@ -772,7 +781,22 @@ class _SideBarState extends State<_SideBar> {
     _roomy = roomy;
     final expanded = widget.expanded;
     final onToggle = widget.onToggle;
-    final metrics = _sideMetrics(desktop: desktop, expanded: expanded);
+    final rail = widget.rail;
+    var metrics = _sideMetrics(desktop: desktop, expanded: expanded);
+    if (rail) {
+      // iPad 横屏紧凑侧栏：固定展开宽度，去掉图标与名称之间过大的留白。
+      metrics = (
+        width: 116,
+        inset: 10,
+        top: 6,
+        menuGap: 0,
+        spacing: 2,
+        itemHeight: 46,
+        iconSize: 22,
+        labelSize: 14,
+        labelPadding: const EdgeInsets.fromLTRB(10, 0, 8, 0),
+      );
+    }
     return Material(
       color: Theme.of(context).colorScheme.surfaceContainer,
       child: SafeArea(
@@ -795,25 +819,29 @@ class _SideBarState extends State<_SideBar> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: metrics.spacing,
               children: [
-                Padding(
-                  padding: EdgeInsets.only(bottom: metrics.menuGap),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: SizedBox(
-                      width: 56,
-                      height: 48,
-                      child: onToggle == null
-                          ? null
-                          : Center(
-                              child: BarButton(
-                                icon: Icons.menu_rounded,
-                                tooltip: expanded ? '收起侧栏' : '展开侧栏',
-                                onPressed: onToggle,
+                // iPad 紧凑侧栏（rail）不渲染三条杠折叠按钮及其空白占位。
+                // 桌面窗口（非 rail）保持原有占位逻辑不变（含 onToggle 为空
+                // 时仍占空块），避免影响桌面表现。
+                if (!rail)
+                  Padding(
+                    padding: EdgeInsets.only(bottom: metrics.menuGap),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: SizedBox(
+                        width: 56,
+                        height: 48,
+                        child: onToggle == null
+                            ? null
+                            : Center(
+                                child: BarButton(
+                                  icon: Icons.menu_rounded,
+                                  tooltip: expanded ? '收起侧栏' : '展开侧栏',
+                                  onPressed: onToggle,
+                                ),
                               ),
-                            ),
+                      ),
                     ),
                   ),
-                ),
                 for (final tab in widget.tabs)
                   _SideItem(
                     tab: tab,

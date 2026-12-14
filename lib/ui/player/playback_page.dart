@@ -552,7 +552,14 @@ class _PlaybackPageState extends State<PlaybackPage> {
     final size = MediaQuery.sizeOf(context);
     if (_padFullscreen.value || size.width > size.height) {
       // 真 iPad 横屏播放对齐 iPhone：用带「返回 + 标题 + 追剧书签」顶栏的
-      // LandscapePlayerPage，并锁定横屏（设备翻转到竖屏不反转播放器）。
+      // LandscapePlayerPage，全屏/返回/选集交互与 iPhone 完全一致。
+      //
+      // 不再锁横屏：上一版 lockLandscape 把系统方向锁死为横屏，导致
+      // LandscapePlayerPage 内的 _rotate() 请求竖屏被系统忽略 →「返回失效、
+      // 退出全屏无反应、翻转到竖屏后卡在横屏全屏态进不去也出不来」。改为
+      // 跟随传感器（与 iPhone 横屏播放器一致），翻转时正常切竖屏详情页，
+      // 竖屏选集在下方、横屏选集在右侧，全部恢复标准交互。
+      //
       // 严格限域：FormFactor.pad/window + 物理短边 >= 600 才是平板，
       // iPhone 即便手动切到 pad 模式短边也 < 600，不命中本分支；桌面窗口
       // 走原 PlayerPage 不变。竖屏、iPhone、电视均不受影响。
@@ -566,7 +573,6 @@ class _PlaybackPageState extends State<PlaybackPage> {
           store: widget.store,
           handle: widget.handle,
           onMiniWindow: mini,
-          lockLandscape: true,
         );
       }
       return PlayerPage(

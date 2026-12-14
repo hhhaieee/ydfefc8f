@@ -519,6 +519,16 @@ class _DetailPageState extends State<DetailPage> {
     final colors = Theme.of(context).colorScheme;
     return AppBar(
       toolbarHeight: height,
+      // iPad 端：详情页左上角显式放一个返回按钮（横屏收起左侧栏、竖屏收起
+      // dock 后，需要一个明确的返回入口）。传 null 的其它端仍走 AppBar 默认的
+      // 自动返回箭头，iPhone / 桌面窗口 / 电视行为不变。
+      leading: AppScope.formFactorOf(context) == FormFactor.pad
+          ? IconButton(
+              tooltip: tr('返回'),
+              icon: const Icon(Icons.arrow_back_rounded),
+              onPressed: () => Navigator.of(context).pop(),
+            )
+          : null,
       backgroundColor: WidgetStateColor.resolveWith(
         (states) => states.contains(WidgetState.scrolledUnder)
             ? colors.surfaceContainer
