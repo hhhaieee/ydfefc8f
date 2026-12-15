@@ -403,9 +403,29 @@ class PlaybackSettingsList extends StatelessWidget {
                 style: TextStyle(fontSize: 12, color: label.color),
               ),
               value: session.backgroundPlayback,
-              onChanged: (value) =>
-                  _change(() => session.setBackgroundPlayback(value)),
+              onChanged: (value) => _change(
+                () => session.setLeaveBehavior(
+                  background: value,
+                  pip: false,
+                ),
+              ),
             ),
+            if (Platform.isAndroid || Platform.isIOS)
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(tr('自动画中画')),
+                subtitle: Text(
+                  tr('播放中回到桌面时自动进入画中画（横竖屏均可）'),
+                  style: TextStyle(fontSize: 12, color: label.color),
+                ),
+                value: session.preferences.autoPictureInPicture,
+                onChanged: (value) => _change(
+                  () => session.setLeaveBehavior(
+                    background: false,
+                    pip: value,
+                  ),
+                ),
+              ),
           ],
           if (session.preferences.actionButton == PlayerActionButton.pip)
             if (onMiniWindow case final onMiniWindow?)

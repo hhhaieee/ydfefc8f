@@ -2023,6 +2023,24 @@ class PlaybackSession extends ChangeNotifier {
     _notify();
   }
 
+  /// 设置「离开应用后」的播放方式，与设置页的三选一保持同一份偏好。
+  /// 两个开关互斥：[background] 与 [pip] 只会有一个为 true；两者都 false
+  /// 即为「离开即暂停」。供播放器「播放设置」弹窗调用，状态与设置页自动同步。
+  Future<void> setLeaveBehavior({required bool background, required bool pip}) async {
+    final prefs = _preferences;
+    if (background == prefs.backgroundPlayback &&
+        pip == prefs.autoPictureInPicture) {
+      return;
+    }
+    await _savePreferences(
+      prefs.copyWith(
+        backgroundPlayback: background,
+        autoPictureInPicture: pip,
+      ),
+    );
+    _notify();
+  }
+
   /// 取当前集的可播线路，供「播放器分发」使用。
   /// 重新解析一次以拿到未过期地址与请求头；失败时回退到当前 plan。
   Future<PlayLine> currentPlayLine() async {
