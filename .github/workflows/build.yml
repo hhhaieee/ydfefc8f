@@ -14,7 +14,9 @@ permissions:
 
 concurrency:
   group: app-build-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # 不自动取消排队中的构建：macOS 池繁忙时 iOS job 需要排队等机器，
+  # 若 cancel-in-progress 为 true，重复触发会互相取消，永远等不到机器。
+  cancel-in-progress: false
 
 env:
   GOPROXY: https://proxy.golang.org,direct
