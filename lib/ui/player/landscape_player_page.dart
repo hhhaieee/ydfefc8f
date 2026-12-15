@@ -98,6 +98,11 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   /// 点「全屏观看」切回铺满播放。横屏左右分栏、竖屏上下分栏，复用现有视频与
   /// 剧集组件。严格限域 iPhone/桌面/电视恒为 false，不受影响。
   bool _padBrowse = false;
+
+  /// 真 iPad 专属：竖屏下「视频铺满整屏」态。竖屏详情页点全屏进入，再点退出；
+  /// 保持设备竖屏方向、不旋转，隐藏简介/选集只留视频与控制条。
+  /// iPhone/桌面/电视恒为 false，不受影响。
+  bool _padPortraitFill = false;
   DateTime _now = DateTime.now();
   ({int level, bool charging})? _battery;
 
@@ -137,6 +142,11 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     final full = MediaQuery.orientationOf(context) == Orientation.landscape;
     if (full == _full) return;
     _full = full;
+    // 横竖屏切换后清掉 iPad 专属的临时浏览态，避免方向变了还残留分屏/竖屏铺满。
+    if (_isPad) {
+      _padBrowse = false;
+      _padPortraitFill = false;
+    }
     _panel = null;
     _visible = true;
     _scheduleHide();
@@ -482,11 +492,14 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   @override
   Widget build(BuildContext context) {
     final full = MediaQuery.orientationOf(context) == Orientation.landscape;
+    // 真 iPad 竖屏铺满态：设备仍是竖屏，但视频铺满整屏、控制条按全屏渲染。
+    final padFill = _isPad && _padPortraitFill && !full;
+    final effectiveFull = full || padFill;
     final theme = Theme.of(context);
     final dark = playerTheme(context);
     final video = Theme(
       data: dark,
-      child: Builder(builder: (context) => _video(context, full)),
+      child: Builder(builder: (context) => _video(context, effectiveFull)),
     );
     return DesktopPlayerShortcuts(
       controller: _inputs,
@@ -511,6 +524,8 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                 ),
           child: _isPad && _padBrowse
               ? _padBrowseView(context, full, video)
+              : padFill
+              ? Scaffold(backgroundColor: Colors.black, body: video)
               : full
               ? Scaffold(backgroundColor: Colors.black, body: video)
               : Scaffold(
@@ -543,7 +558,13 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     final colors = theme.colorScheme;
     final panel = Material(
       color: colors.surface,
-      child: SafeArea(child: _episodesPanel(context, colors)),
+      child: SafeArea(
+        child: _episodesPanel(
+          context,
+          colors,
+          onClose: () => setState(() => _padBrowse = false),
+        ),
+      ),
     );
     return Scaffold(
       backgroundColor: Colors.black,
@@ -866,7 +887,11 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                     _icon(
                       Icons.fullscreen_rounded,
                       tr('全屏'),
-                      widget.onFullscreen ?? () => _rotate(false),
+                      // 真 iPad 竖屏详情页点全屏：让视频铺满竖屏整屏（不旋转设备）。
+                      // 其余端/其它场景仍走原全屏回调或转横屏。
+                      _isPad
+                          ? () => setState(() => _padPortraitFill = true)
+                          : (widget.onFullscreen ?? () => _rotate(false)),
                       size: 40,
                     ),
                   ],
@@ -1087,7 +1112,10 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                     ? Icons.fullscreen_rounded
                     : Icons.fullscreen_exit_rounded,
                 isPadBrowse ? tr('全屏观看') : tr('退出全屏'),
-                isPadBrowse
+                // 竖屏铺满态下「退出全屏」回到竖屏详情页；其余 iPad 态仍切分屏。
+                _isPad && _padPortraitFill
+                    ? () => setState(() => _padPortraitFill = false)
+                    : isPadBrowse
                     ? () => setState(() => _padBrowse = false)
                     : _isPad
                     ? () => setState(() => _padBrowse = true)
@@ -1441,7 +1469,11 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     );
   }
 
-  Widget _episodesPanel(BuildContext context, ColorScheme colors) {
+  Widget _episodesPanel(
+    BuildContext context,
+    ColorScheme colors, {
+    VoidCallback? onClose,
+  }) {
     final session = _session;
     final allEpisodes = session.detail.episodes;
     final seasons = session.detail.seasons;
@@ -1521,7 +1553,8 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                       tooltip: tr('下载选集'),
                     ),
                   IconButton(
-                    onPressed: _closePanel,
+                    // iPad 分屏态下 X 需退出分屏回到铺满全屏，而不是关浮层面板。
+                    onPressed: onClose ?? _closePanel,
                     icon: const Icon(Icons.close_rounded),
                     tooltip: tr('关闭'),
                   ),

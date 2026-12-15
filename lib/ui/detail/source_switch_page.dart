@@ -13,7 +13,8 @@ import '../player/playback_launcher.dart';
 /// 只列出有命中的模块名；点模块名即以该模块的命中影片直接进入播放。
 ///
 /// 跨模块没有统一影片 ID，匹配只能基于标题（番号站常把番号放在标题里）。
-/// 为提高命中质量，优先选标题规范化后与当前标题完全一致的结果，否则取第一条。
+/// 只有标题规范化后完全一致、或互为子串（番号带前后缀）的结果才算命中；
+/// 不再取第一条兜底，避免中文剧名命中番号站不相干的第一条。
 class SourceSwitchPage extends StatefulWidget {
   const SourceSwitchPage({
     super.key,
@@ -65,6 +66,21 @@ class _SourceSwitchPageState extends State<SourceSwitchPage> {
     return text.toLowerCase().replaceAll(RegExp(r'[^a-z0-9\u4e00-\u9fa5]'), '');
   }
 
+  /// 判断某个候选标题是否与查询标题真正对应。
+  ///
+  /// 命中条件（规范化后）：
+  /// 1. 完全一致；
+  /// 2. 互为子串——番号常带前后缀（如前缀、分辨率、字幕标记），
+  ///    因此「番号包含查询」或「查询包含番号」都算命中。
+  /// 对不上就返回 false，绝不再取搜索结果第一条充数。
+  static bool _isMatch(String query, String title) {
+    final wanted = _normalize(query);
+    final got = _normalize(title);
+    if (wanted.isEmpty || got.isEmpty) return false;
+    if (wanted == got) return true;
+    return got.contains(wanted) || wanted.contains(got);
+  }
+
   Future<void> _search(_SourceHit hit) async {
     try {
       final page = await _repository.catalog(
@@ -80,10 +96,19 @@ class _SourceSwitchPageState extends State<SourceSwitchPage> {
         final items = page.items;
         if (items.isNotEmpty) {
           final wanted = _normalize(_query);
-          hit.drama = items.firstWhere(
-            (item) => wanted.isNotEmpty && _normalize(item.title) == wanted,
-            orElse: () => items.first,
-          );
+          // 完全一致优先；否则取标题互为子串的（番号带前后缀的情况）。
+          // 两者都找不到就保持 null——该模块不算命中，不再取第一条充数。
+          Drama? exact;
+          Drama? partial;
+          for (final item in items) {
+            final got = _normalize(item.title);
+            if (wanted.isNotEmpty && got == wanted) {
+              exact = item;
+              break;
+            }
+            partial ??= _isMatch(_query, item.title) ? item : null;
+          }
+          hit.drama = exact ?? partial;
         }
       });
     } catch (error) {
