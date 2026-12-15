@@ -2,6 +2,12 @@ name: Build app packages
 
 on:
   workflow_dispatch:
+    inputs:
+      ios_runner:
+        description: 'iOS 构建使用的 macOS runner label（某池分配不到机器时可换池重试）'
+        required: false
+        default: 'macos-26'
+        type: string
 
 permissions:
   contents: read
@@ -92,7 +98,7 @@ jobs:
     # 机器（runner_id=0、零 step、15 分钟后报 "not acquired by Runner"）。构建脚本
     # 只产出 iphoneos arm64、mpv 也是 arm64 交叉编译，不依赖 Intel；改用较新的
     # arm64 池 macos-26，避开 macos-15 最拥挤的池子。macos-14 已非有效 label。
-    runs-on: macos-26
+    runs-on: ${{ inputs.ios_runner || 'macos-26' }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
