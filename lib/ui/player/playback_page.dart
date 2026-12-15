@@ -573,6 +573,14 @@ class _PlaybackPageState extends State<PlaybackPage> {
           store: widget.store,
           handle: widget.handle,
           onMiniWindow: mini,
+          // 仅 iPad 且开启「横屏视频也使用竖屏样式」时：从图一（竖屏样式）
+          // 点全屏进到竖屏详情页后，再点全屏应回到图一，而不是把横屏控件
+          // 塞进竖屏。设回 false 即切回竖屏样式播放器，方向同步恢复 auto。
+          // 未开启该偏好时注入 null，走原来的竖屏铺满/横屏逻辑，行为照旧。
+          onBackToPortraitStyle:
+              widget.store.playbackPreferences.portraitStyleForWide
+                  ? () => _padFullscreen.value = false
+                  : null,
         );
       }
       return PlayerPage(

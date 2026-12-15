@@ -48,6 +48,7 @@ class LandscapePlayerPage extends StatefulWidget {
     this.onExit,
     this.onMiniWindow,
     this.followSensor = true,
+    this.onBackToPortraitStyle,
   });
   final LocalStore store;
   final PlaybackHandle handle;
@@ -57,6 +58,10 @@ class LandscapePlayerPage extends StatefulWidget {
   final VoidCallback? onExit;
   final bool followSensor;
   final VoidCallback? onMiniWindow;
+  /// 真 iPad + 开启「横屏视频也使用竖屏样式」时，竖屏详情页点全屏回到
+  /// 竖屏样式播放器（PortraitPlayerPage）。由 playback_page 按偏好注入：
+  /// 关闭该偏好 / iPhone 一律不传，走原逻辑，行为完全不变。
+  final VoidCallback? onBackToPortraitStyle;
 
   @override
   State<LandscapePlayerPage> createState() => _LandscapePlayerPageState();
@@ -887,9 +892,13 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                     _icon(
                       Icons.fullscreen_rounded,
                       tr('全屏'),
-                      // 真 iPad 竖屏详情页点全屏：让视频铺满竖屏整屏（不旋转设备）。
-                      // 其余端/其它场景仍走原全屏回调或转横屏。
-                      _isPad
+                      // iPad 开启「横屏视频也使用竖屏样式」时，竖屏详情页点全屏
+                      // 回到竖屏样式播放器（图一），避免横屏控件塞进竖屏的怪异态。
+                      // 该回调仅在这种情况下由 playback_page 注入；未开启偏好 /
+                      // iPhone 不传，仍走原先的竖屏铺满或转横屏逻辑。
+                      widget.onBackToPortraitStyle != null
+                          ? widget.onBackToPortraitStyle!
+                          : _isPad
                           ? () => setState(() => _padPortraitFill = true)
                           : (widget.onFullscreen ?? () => _rotate(false)),
                       size: 40,
