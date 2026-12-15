@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' show Size;
+import 'dart:ui' show PlatformDispatcher, Size;
 
 import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart';
@@ -345,6 +345,7 @@ class PlaybackSession extends ChangeNotifier {
   Timer? _standbyIdleTimer;
   Timer? _resumeTimer;
   Timer? _seekWatchdog;
+  Timer? _firstFrameWatchdog;
   DateTime? _pausedSince;
   DateTime? _sleepAt;
   int _sleepMinutes = 0;
@@ -648,6 +649,7 @@ class PlaybackSession extends ChangeNotifier {
     }
     _stop();
     _cancelResumeWatchdog();
+    _cancelFirstFrameWatchdog();
     _pausedSince = DateTime.now();
     _scheduleStandbyIdle();
     _notify();
@@ -1072,6 +1074,7 @@ class PlaybackSession extends ChangeNotifier {
     endBoost();
     _staleAudio = false;
     _cancelResumeWatchdog();
+    _cancelFirstFrameWatchdog();
     if (index != _index) _online = false;
     if (recovery == null &&
         position == 0 &&
@@ -1279,6 +1282,7 @@ class PlaybackSession extends ChangeNotifier {
       await stopping;
       await _selectAudio(next, true);
       if (_current(ticket) && _foreground && _playIntent) await next.play();
+      _armFirstFrameWatchdog(ticket);
     } catch (_) {
       if (_current(ticket)) _queueRecovery('open_exception');
     }
@@ -1388,6 +1392,7 @@ class PlaybackSession extends ChangeNotifier {
     _applyFeedDanmakuDefault(plan);
     _notify();
     _syncDanmaku();
+    _armFirstFrameWatchdog(_generation);
   }
 
   void _dropQueuedNext() {
@@ -1670,6 +1675,55 @@ class PlaybackSession extends ChangeNotifier {
     _resumeTimer = null;
   }
 
+  /// 是否为实体 iPad：iOS + 最短边达到平板阈值（600）。
+  /// 与 playback_page.dart / landscape_player_page.dart 里的 isPad 判定一致；
+  /// iPhone 横竖屏最短边恒 < 600，永不命中，保证本修复不影响 iPhone。
+  bool get _isPhysicalPad {
+    if (!Platform.isIOS) return false;
+    final view = PlatformDispatcher.instance.views.isEmpty
+        ? null
+        : PlatformDispatcher.instance.views.first;
+    if (view == null) return false;
+    final size = view.physicalSize / view.devicePixelRatio;
+    return size.shortestSide >= 600;
+  }
+
+  /// 无缝切集（standby 换集 / 队列推进）后，新集偶尔停在首帧不推进：
+  /// open 成功、意图在播，但底层播放器未真正开始解码，画面/进度冻结，
+  /// 手动拖一次进度条即恢复。这里在切集后短时间检测：若到点仍卡在 position 0，
+  /// 就用一次极小 seek（等价于手动拉进度条）唤醒解码。
+  /// 严格限域 iPad；iPhone 直接返回，行为逐字节不变。
+  void _armFirstFrameWatchdog(int ticket) {
+    if (!_isPhysicalPad) return;
+    _firstFrameWatchdog?.cancel();
+    _firstFrameWatchdog = Timer(const Duration(milliseconds: 1200), () {
+      _firstFrameWatchdog = null;
+      if (_closed || ticket != _generation) return;
+      if (!_foreground || !_playIntent || _loading || _error != null) return;
+      if (_openedIndex != _index) return;
+      final state = player.state;
+      // 已在推进、缓冲中或已渲染出画面则无需干预；只救真正卡在首帧的情况。
+      if (state.position > Duration.zero || state.buffering) return;
+      // seek 到极小但非零位置（seek(0) 在原地多为 no-op，无法唤醒解码），
+      // 等价于用户手动往前拉一下进度条；若该集短于该位置则退回 0。
+      final target = state.duration > const Duration(milliseconds: 500)
+          ? const Duration(milliseconds: 250)
+          : Duration.zero;
+      DiaryService.add('[Play] 切集后首帧停滞，自动 seek 唤醒（iPad）');
+      unawaited(
+        player
+            .seek(target)
+            .then((_) => player.state.playing ? Future<void>.value() : player.play())
+            .catchError((Object _) {}),
+      );
+    });
+  }
+
+  void _cancelFirstFrameWatchdog() {
+    _firstFrameWatchdog?.cancel();
+    _firstFrameWatchdog = null;
+  }
+
   Future<void> _reviveCurrent() =>
       _reopen(Duration(milliseconds: (_resumePosition * 1000).round()));
 
@@ -1720,6 +1774,7 @@ class PlaybackSession extends ChangeNotifier {
   Future<bool> seekTo(Duration target) async {
     if (!_usable || !ready) return false;
     _cancelResumeWatchdog();
+    _cancelFirstFrameWatchdog();
     final ticket = ++_seekSequence;
     final generation = _generation;
     danmaku.beginSeek();
@@ -2103,6 +2158,7 @@ class PlaybackSession extends ChangeNotifier {
       _playIntent = false;
       _pausedSince = DateTime.now();
       _cancelResumeWatchdog();
+      _cancelFirstFrameWatchdog();
       _cancelStandbyIdle();
       _dropStandby();
       _dropQueuedNext();
@@ -2221,6 +2277,7 @@ class PlaybackSession extends ChangeNotifier {
     _sleepTimer?.cancel();
     _standbyIdleTimer?.cancel();
     _resumeTimer?.cancel();
+    _firstFrameWatchdog?.cancel();
     if (_volumeTimer != null) _saveVolume();
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
