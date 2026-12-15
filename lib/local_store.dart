@@ -538,6 +538,17 @@ class LocalStore extends ChangeNotifier {
   List<WatchEntry> get history =>
       _history.values
           .where((entry) => allowsSource(entry.drama.source))
+          // 过滤站源兜底产生的空壳剧：id 形如 "javdb:javdb"（sourceId 等于站源名），
+          // 这类剧没有真实影片 ID，点进去详情/取流都会失败，还会霸占各分类的继续观看横幅。
+          .where((entry) {
+            final drama = entry.drama;
+            final sid = drama.sourceId.isNotEmpty
+                ? drama.sourceId
+                : (drama.id.contains(':')
+                    ? drama.id.split(':').last
+                    : '');
+            return sid.isNotEmpty && sid != drama.source;
+          })
           .toList()
         ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
   List<Drama> get favorites => _favorites.values

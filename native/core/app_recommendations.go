@@ -124,7 +124,19 @@ func (engine *nativeEngine) nativeRecommendations(ctx context.Context, input nat
 		}
 	}
 	if len(fresh) == 0 && page.HasMore {
-		return nativeCatalogResult{}, errors.New("暂时没有新的推荐，已保留上次位置；可重试或刷新推荐")
+		// seen 全覆盖时不能报错：报错分支不推进 state.Query/Page，页码会永远卡在同一页，
+		// 每次推荐拿到同一批卡片又被 seen 滤空 → 死循环（表现：刷剧流一直转圈/提示"暂时没有新的推荐"）。
+		// 改为用本页抓到的卡片兜底，让游标继续前进；下方 mergeNativeCatalog(previous, fresh)
+		// 会按 ID 去重，不会重复塞入已存在的剧。
+		if len(page.Dramas) > 0 {
+			for _, drama := range page.Dramas {
+				item := NativeNormalize(drama)
+				if old, exists := known[item.ID]; exists {
+					item = MergeNativeDrama(old, item)
+				}
+				fresh = append(fresh, item)
+			}
+		}
 	}
 	items := mergeNativeCatalog(previous, fresh)
 	identifiers := make([]string, 0, min(540, len(items)))

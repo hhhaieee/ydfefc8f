@@ -42,6 +42,10 @@ class _SourceSwitchPageState extends State<SourceSwitchPage> {
   late final AppRepository _repository;
   late final List<_SourceHit> _hits;
   late final String _query;
+  // 若当前影片标题以番号开头，则只用番号跨站搜索并严格要求番号命中，
+  // 避免「番号+中文」整串模糊搜索命中不相干的第一条（如 DSAM-020 → Blacked Fresh Cookies）。
+  late final bool _hasCode;
+  late final String _codeNorm;
   bool _ready = false;
 
   @override
@@ -50,7 +54,13 @@ class _SourceSwitchPageState extends State<SourceSwitchPage> {
     if (_ready) return;
     _ready = true;
     _repository = AppScope.of(context).repository;
-    _query = widget.drama.title.trim();
+    final rawTitle = widget.drama.title.trim();
+    // 番号通常在标题最前（DSAM-020 / MDSR0005-3 / 259LUXU-123 / ABC123）。
+    // 只认开头一段，避免把正片中文描述里的东西当番号。
+    final code = _extractCode(rawTitle);
+    _hasCode = code != null;
+    _codeNorm = code == null ? '' : _normalize(code);
+    _query = code ?? rawTitle;
     // 只在同类（限制级 / 普通）且已启用的其它模块中查找，排除当前模块。
     final adult = SourceSite.isAdult(widget.drama.source);
     final candidates = widget.store.sources.where(
@@ -85,6 +95,18 @@ class _SourceSwitchPageState extends State<SourceSwitchPage> {
     return RegExp(r'^[A-Za-z0-9._\-]+$').hasMatch(t);
   }
 
+  /// 从标题开头提取番号；取不到返回 null。
+  /// 覆盖常见写法：DSAM-020 / ABP-123 / MDSR-892A / MDSR0005-3 /
+  /// 259LUXU-123 / ABC123。只匹配开头，避免命中中文描述里的零碎字母数字。
+  static final RegExp _codeAtStart = RegExp(
+    r'^\s*([0-9]{2,4}[A-Z]{2,10}-?[0-9]{2,6}|[A-Z]{1,12}-[0-9]{2,6}[A-Z]{0,3}|[A-Z]{1,12}[0-9]{2,6}(?:-[0-9]{1,3})?)',
+    caseSensitive: false,
+  );
+  static String? _extractCode(String title) {
+    final m = _codeAtStart.firstMatch(title);
+    return m?.group(1);
+  }
+
   Future<void> _search(_SourceHit hit) async {
     try {
       final page = await _repository.catalog(
@@ -99,22 +121,35 @@ class _SourceSwitchPageState extends State<SourceSwitchPage> {
         hit.error = '';
         final items = page.items;
         if (items.isNotEmpty) {
-          // 中文剧名查询时，番号格式的结果一律不是这部片，先过滤掉；
-          // 番号查询（如 MDSR0005-3）则保留所有候选。
-          final usable = _isChineseQuery(_query)
-              ? items.where((item) => !_isCodeTitle(item.title)).toList()
-              : items;
-          if (usable.isNotEmpty) {
-            final wanted = _normalize(_query);
-            // 完全一致优先，否则取第一条——恢复原有命中率与番号名展示。
-            Drama? exact;
-            for (final item in usable) {
-              if (wanted.isNotEmpty && _normalize(item.title) == wanted) {
-                exact = item;
-                break;
+          if (_hasCode) {
+            // 番号查询：只认「番号格式且番号相同」的结果，绝不用第一条兜底。
+            // 否则 DSAM-020 的模糊搜索结果里，Blacked Fresh Cookies 这类
+            // 普通英文片名会被 usable.first 选中，跳到完全不相干的影片。
+            final codeHits = items
+                .where(
+                  (item) =>
+                      _isCodeTitle(item.title) &&
+                      _normalize(item.title) == _codeNorm,
+                )
+                .toList();
+            if (codeHits.isNotEmpty) hit.drama = codeHits.first;
+          } else {
+            // 纯中文剧名查询：番号格式的结果一律不是这部片，先过滤掉；
+            // 再按完全一致优先、否则取第一条（原逻辑，仅对非番号查询保留）。
+            final usable = _isChineseQuery(_query)
+                ? items.where((item) => !_isCodeTitle(item.title)).toList()
+                : items;
+            if (usable.isNotEmpty) {
+              final wanted = _normalize(_query);
+              Drama? exact;
+              for (final item in usable) {
+                if (wanted.isNotEmpty && _normalize(item.title) == wanted) {
+                  exact = item;
+                  break;
+                }
               }
+              hit.drama = exact ?? usable.first;
             }
-            hit.drama = exact ?? usable.first;
           }
         }
       });
