@@ -16,6 +16,13 @@ final ValueNotifier<bool> recommendFullscreen = ValueNotifier<bool>(false);
 /// RecommendPage 监听后退出全屏并弹出选源面板。放在这里避免与播放页互相导入。
 final ValueNotifier<int> recommendSwitchSource = ValueNotifier<int>(0);
 
+/// 推荐刷剧播放器让位信号：从推荐流进入详情页、再换源播放新片时触发（值 +1 表示一次让位）。
+/// 进详情本身故意不停推荐播放器（为返回续播），但一旦在详情里换源播了新片，
+/// 必须让推荐流当前播放器停播，否则新片与推荐原片会同时出声（双播放）。
+/// 由换源页发信号、推荐流 cell 监听并停播。放这里避免与详情页互相导入。
+/// 全局信号，与设备/iPad 无关，iPhone/iPad 一致生效。
+final ValueNotifier<int> recommendYield = ValueNotifier<int>(0);
+
 bool get desktopPlatform => switch (defaultTargetPlatform) {
   TargetPlatform.windows ||
   TargetPlatform.macOS ||

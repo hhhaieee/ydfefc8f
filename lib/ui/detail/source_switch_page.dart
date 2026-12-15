@@ -163,9 +163,15 @@ class _SourceSwitchPageState extends State<SourceSwitchPage> {
     }
   }
 
-  void _play(Drama drama) => unawaited(
-    openDrama(context, store: widget.store, drama: drama, autoplay: true),
-  );
+  void _play(Drama drama) {
+    // 换源去别处播新片前，先让推荐刷剧流停播：从推荐进详情时推荐播放器
+    // 被故意保活（返回续播），若不在这里让位，新片与推荐原片会双播放双出声。
+    // 用全局信号而非直接持有 session，避免详情页与推荐页互相耦合。
+    recommendYield.value++;
+    unawaited(
+      openDrama(context, store: widget.store, drama: drama, autoplay: true),
+    );
+  }
 
   bool get _searching => _hits.any((hit) => hit.loading);
   List<_SourceHit> get _matched =>

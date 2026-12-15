@@ -809,7 +809,18 @@ class _FeedCellState extends State<_FeedCell> {
   @override
   void initState() {
     super.initState();
+    recommendYield.addListener(_onYield);
     if (widget.active) _ensure();
+  }
+
+  /// 换源去别处播新片时由 SourceSwitchPage 发出的让位信号。
+  /// 只停播当前正在播的 cell（其余 cell 无 handle，天然无操作）：
+  /// pause + 保存进度但不释放 handle，用户返回推荐流仍停在原剧原位。
+  void _onYield() {
+    if (!mounted || !widget.active) return;
+    final handle = _handle;
+    if (handle == null) return;
+    handle.session.stopForSourceSwitch();
   }
 
   @override
@@ -931,6 +942,7 @@ class _FeedCellState extends State<_FeedCell> {
   @override
   void dispose() {
     _generation++;
+    recommendYield.removeListener(_onYield);
     final handle = _handle;
     _handle = null;
     handle?.dispose();
