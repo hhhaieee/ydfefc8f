@@ -88,10 +88,11 @@ jobs:
 
   ios:
     needs: prepare
-    # macos-15-intel 池长期分配不到机器（job 拿到 runner_id=0、零 step、15 分钟后被
-    # 系统 cancelled）。构建脚本只产出 iphoneos arm64、mpv 也是 arm64 交叉编译，
-    # 不依赖 Intel，改用机型更多、资源更充足的 arm64 公共 runner（macos-latest）。
-    runs-on: macos-latest
+    # macos-15-intel 与滚动的 macos-latest 池都反复分配不到机器（job 拿到
+    # runner_id=0、零 step、15 分钟后报 "not acquired by Runner"）。构建脚本只产出
+    # iphoneos arm64、mpv 也是 arm64 交叉编译，不依赖 Intel；改用固定的 macos-14
+    # arm64 runner，避开 macos-latest（当前指向 macos-15）最拥挤的池子。
+    runs-on: macos-14
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
