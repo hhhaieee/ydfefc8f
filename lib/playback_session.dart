@@ -2047,6 +2047,30 @@ class PlaybackSession extends ChangeNotifier {
     );
   }
 
+  /// 取当前集的可播线路，供「播放设置 → 播放器」入口分发给外部播放器。
+  ///
+  /// 与 [currentPlayLine] 的关键区别：这里走 resolveExternal 新建一条独立
+  /// Go 桥会话，不复用内置播放器正在用的那条。否则用户先在 App 内播放、
+  /// 再从播放设置切外部播放器时，交给外部播放器的桥地址就是内置会话本身；
+  /// 一退后台 setForeground(false) pause 内置会话，Lumenic 按同一地址逐片
+  /// 取流就会拿到 410/404（iPad 上报 4XX，iPhone 走的是点播放直分发主链路，
+  /// 本就独立会话，所以正常）。与 handoffToExternalPlayer 主链路保持一致。
+  Future<PlayLine> externalPlayLine() async {
+    final loader = PlaybackLoader(repository);
+    final plan = await loader.loadExternal(
+      detail.drama,
+      episode,
+      quality: quality,
+    );
+    final url = plan?.decryptedOrRawUrl ?? '';
+    final headers = plan?.headers ?? const <String, String>{};
+    return PlayLine(
+      url: url,
+      requiresHeaders: headers.isNotEmpty,
+      headers: headers,
+    );
+  }
+
   void setForeground(bool visible) {
     if (_closed) return;
     _setVisible(visible);

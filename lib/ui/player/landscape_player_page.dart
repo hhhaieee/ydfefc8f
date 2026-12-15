@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -92,10 +93,25 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   _Panel? _panel;
   int _sidePanelMount = 0;
   bool _sidePanelShown = false;
+
+  /// 真 iPad 专属：「视频 + 剧集列表」分栏浏览态。全屏态点「退出全屏」进入，
+  /// 点「全屏观看」切回铺满播放。横屏左右分栏、竖屏上下分栏，复用现有视频与
+  /// 剧集组件。严格限域 iPhone/桌面/电视恒为 false，不受影响。
+  bool _padBrowse = false;
   DateTime _now = DateTime.now();
   ({int level, bool charging})? _battery;
 
   PlaybackSession get _session => widget.handle.session;
+
+  /// 真 iPad 判定：iOS + 平板形态 + 物理短边 ≥ 600。iPhone 即使手动切到
+  /// pad/window 显示模式短边也 < 600，不命中；桌面窗口/电视更不是 iOS。
+  /// 与 playback_page 的 isPad 判定保持一致，所有 iPad 专属改动都走这里。
+  bool get _isPad {
+    final form = AppScope.formFactorOf(context);
+    return Platform.isIOS &&
+        (form == FormFactor.pad || form == FormFactor.window) &&
+        MediaQuery.sizeOf(context).shortestSide >= 600;
+  }
 
   @override
   void initState() {
@@ -398,6 +414,11 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     final onExit = widget.onExit;
     if (onExit != null) {
       onExit();
+    } else if (_isPad) {
+      // 真 iPad：setPlayerOrientation(portrait) 常被系统忽略（横屏 + 方向锁时
+      // 尤其如此），靠转竖屏实现的「退出全屏/返回」会「点了完全没反应」。
+      // 改为直接 pop 回上一页，不依赖系统方向切换。iPhone/桌面/电视不受影响。
+      Navigator.of(context).pop();
     } else {
       _rotate(true);
     }
@@ -488,7 +509,9 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                   statusBarIconBrightness: Brightness.light,
                   statusBarBrightness: Brightness.dark,
                 ),
-          child: full
+          child: _isPad && _padBrowse
+              ? _padBrowseView(context, full, video)
+              : full
               ? Scaffold(backgroundColor: Colors.black, body: video)
               : Scaffold(
                   backgroundColor: theme.colorScheme.surface,
@@ -508,6 +531,36 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                 ),
         ),
       ),
+    );
+  }
+
+  /// 真 iPad 的「视频 + 剧集列表」分栏浏览态。
+  /// 横屏左右分栏（左视频、右剧集列表），竖屏上下分栏（上视频、下剧集列表）。
+  /// 视频与剧集网格都复用现有组件，只是不再铺满整屏；点剧集照常切集，
+  /// 点视频区仍可暂停/拖进度，控制层照常显示，交互与全屏态一致。
+  Widget _padBrowseView(BuildContext context, bool full, Widget video) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final panel = Material(
+      color: colors.surface,
+      child: SafeArea(child: _episodesPanel(context, colors)),
+    );
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: full
+          ? Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: video),
+                SizedBox(width: 380, child: panel),
+              ],
+            )
+          : Column(
+              children: [
+                AspectRatio(aspectRatio: 16 / 9, child: video),
+                Expanded(child: panel),
+              ],
+            ),
     );
   }
 
@@ -829,6 +882,8 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   Widget _fullControls(BuildContext context) {
     final session = _session;
     final preferences = session.store.playbackPreferences;
+    // 真 iPad 处于分栏浏览态时，全屏按钮改为「全屏观看」切回铺满播放。
+    final isPadBrowse = _isPad && _padBrowse;
     final padding = MediaQuery.viewPaddingOf(context);
     final left = math.max(padding.left, 20.0);
     final right = math.max(padding.right, 20.0);
@@ -866,7 +921,11 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
           height: 56,
           child: Row(
             children: [
-              _icon(Icons.arrow_back_rounded, tr('退出全屏'), _exit),
+              _icon(
+                Icons.arrow_back_rounded,
+                _isPad ? tr('返回') : tr('退出全屏'),
+                _exit,
+              ),
               if (PlayerHomeButton.available(context))
                 const PlayerHomeButton(size: 44),
               const SizedBox(width: 4),
@@ -1024,9 +1083,15 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                 ),
               ),
               _icon(
-                Icons.fullscreen_exit_rounded,
-                tr('退出全屏'),
-                () => _rotate(true),
+                isPadBrowse
+                    ? Icons.fullscreen_rounded
+                    : Icons.fullscreen_exit_rounded,
+                isPadBrowse ? tr('全屏观看') : tr('退出全屏'),
+                isPadBrowse
+                    ? () => setState(() => _padBrowse = false)
+                    : _isPad
+                    ? () => setState(() => _padBrowse = true)
+                    : () => _rotate(true),
               ),
             ],
           ),

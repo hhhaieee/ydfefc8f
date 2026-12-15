@@ -129,7 +129,10 @@ class _ExternalPlayerPageState extends State<ExternalPlayerPage> {
 
     PlayLine line;
     try {
-      line = await session.currentPlayLine();
+      // 播放页入口：走独立桥会话（resolveExternal），不复用内置播放器正在
+      // 用的那条。否则退后台 pause 内置会话后，外部播放器按同一桥地址取流
+      // 会拿到 410/404。与「点播放直接分发」主链路一致。
+      line = await session.externalPlayLine();
     } catch (_) {
       _toast(t5NoLine);
       widget.onFailure?.call();
