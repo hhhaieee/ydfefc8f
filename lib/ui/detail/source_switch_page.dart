@@ -13,8 +13,9 @@ import '../player/playback_launcher.dart';
 /// 只列出有命中的模块名；点模块名即以该模块的命中影片直接进入播放。
 ///
 /// 跨模块没有统一影片 ID，匹配只能基于标题（番号站常把番号放在标题里）。
-/// 只有标题规范化后完全一致、或互为子串（番号带前后缀）的结果才算命中；
-/// 不再取第一条兜底，避免中文剧名命中番号站不相干的第一条。
+/// 优先取标题完全一致的结果，否则取搜索结果第一条（保证命中率与番号名稳定）；
+/// 例外：中文剧名不命中番号站——查询含中文、结果标题为番号格式时跳过，
+/// 避免中文剧名错命中番号站不相干的第一条（如「神瞳觉醒」命中 HRSM-178）。
 class SourceSwitchPage extends StatefulWidget {
   const SourceSwitchPage({
     super.key,
@@ -66,19 +67,22 @@ class _SourceSwitchPageState extends State<SourceSwitchPage> {
     return text.toLowerCase().replaceAll(RegExp(r'[^a-z0-9\u4e00-\u9fa5]'), '');
   }
 
-  /// 判断某个候选标题是否与查询标题真正对应。
-  ///
-  /// 命中条件（规范化后）：
-  /// 1. 完全一致；
-  /// 2. 互为子串——番号常带前后缀（如前缀、分辨率、字幕标记），
-  ///    因此「番号包含查询」或「查询包含番号」都算命中。
-  /// 对不上就返回 false，绝不再取搜索结果第一条充数。
-  static bool _isMatch(String query, String title) {
-    final wanted = _normalize(query);
-    final got = _normalize(title);
-    if (wanted.isEmpty || got.isEmpty) return false;
-    if (wanted == got) return true;
-    return got.contains(wanted) || wanted.contains(got);
+  /// 查询标题是否为中文剧名（含中文字符）。番号查询本身不含中文。
+  static bool _isChineseQuery(String text) {
+    return RegExp(r'[\u4e00-\u9fa5]').hasMatch(text);
+  }
+
+  /// 结果标题是否为番号格式：不含中文、同时含字母与数字、
+  /// 且只由字母/数字/点/连字符/下划线构成（如 HRSM-178、MDSR0005-3）。
+  /// 带空格的普通片名不算番号，避免误伤。
+  static bool _isCodeTitle(String title) {
+    final t = title.trim();
+    if (t.isEmpty) return false;
+    if (RegExp(r'[\u4e00-\u9fa5]').hasMatch(t)) return false;
+    if (!RegExp(r'[A-Za-z]').hasMatch(t) || !RegExp(r'[0-9]').hasMatch(t)) {
+      return false;
+    }
+    return RegExp(r'^[A-Za-z0-9._\-]+$').hasMatch(t);
   }
 
   Future<void> _search(_SourceHit hit) async {
@@ -95,20 +99,23 @@ class _SourceSwitchPageState extends State<SourceSwitchPage> {
         hit.error = '';
         final items = page.items;
         if (items.isNotEmpty) {
-          final wanted = _normalize(_query);
-          // 完全一致优先；否则取标题互为子串的（番号带前后缀的情况）。
-          // 两者都找不到就保持 null——该模块不算命中，不再取第一条充数。
-          Drama? exact;
-          Drama? partial;
-          for (final item in items) {
-            final got = _normalize(item.title);
-            if (wanted.isNotEmpty && got == wanted) {
-              exact = item;
-              break;
+          // 中文剧名查询时，番号格式的结果一律不是这部片，先过滤掉；
+          // 番号查询（如 MDSR0005-3）则保留所有候选。
+          final usable = _isChineseQuery(_query)
+              ? items.where((item) => !_isCodeTitle(item.title)).toList()
+              : items;
+          if (usable.isNotEmpty) {
+            final wanted = _normalize(_query);
+            // 完全一致优先，否则取第一条——恢复原有命中率与番号名展示。
+            Drama? exact;
+            for (final item in usable) {
+              if (wanted.isNotEmpty && _normalize(item.title) == wanted) {
+                exact = item;
+                break;
+              }
             }
-            partial ??= _isMatch(_query, item.title) ? item : null;
+            hit.drama = exact ?? usable.first;
           }
-          hit.drama = exact ?? partial;
         }
       });
     } catch (error) {
