@@ -1015,11 +1015,12 @@ class SettingsSection extends StatelessWidget {
   ) async {
     final address = await showDialog<String>(
       context: context,
-      // 传入 store：打开输入框即对当前代理地址 ping，并在弹窗内显示速度。
+      // 传入 store：打开弹窗时对当前选中的代理地址 ping 一次并显示速度。
       builder: (_) => _ProxyDialog(initial: settings.proxyUrl, store: store),
     );
+    // 只有地址合规、保存成功后才继续选用并 ping 新地址；格式错误时弹窗不会返回地址。
     if (address == null || !context.mounted) return;
-    // 填写的地址同样存入已存列表（置顶），选用后立即 ping 并展示速度。
+    // 保存成功后存入已存列表（置顶），选用后再 ping 新地址并展示速度。
     await store.addSavedProxy(address);
     if (!context.mounted) return;
     await _selectSavedProxy(context, settings, address);
@@ -1259,8 +1260,7 @@ class _ProxyDialog extends StatefulWidget {
   const _ProxyDialog({required this.initial, this.store});
   final String initial;
 
-  /// 传入后，打开弹窗即对当前代理地址 ping 一次，并在弹窗内展示速度。
-  /// 不传则保持原行为（仅输入与保存）。
+  /// 传入后，打开弹窗即对「当前选中的代理地址」ping 一次并展示速度。
   final LocalStore? store;
 
   @override
@@ -1274,7 +1274,7 @@ class _ProxyDialogState extends State<_ProxyDialog> {
   @override
   void initState() {
     super.initState();
-    // 打开代理地址弹窗即 ping 当前正在使用的代理地址，速度由下方状态行实时展示。
+    // 打开代理地址弹窗：仅对当前正在使用的代理地址 ping 一次（不是输入框里的新值）。
     final store = widget.store;
     if (store != null && widget.initial.isNotEmpty) {
       unawaited(store.refreshProxyPing(widget.initial));
