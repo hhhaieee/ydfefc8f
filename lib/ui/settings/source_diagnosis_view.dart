@@ -256,6 +256,20 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
     }
   }
 
+  /// 检测完成后整理选中状态：成功/部分可用的源移出选中，仅「不可用」的保留选中。
+  /// 这样再点「开始检测」就只复检刚才失败的源，不必重新全选。
+  void _pruneSelectionAfterDetection(List<SourceSite> targets) {
+    for (final site in targets) {
+      final result = _results[site.id];
+      if (result == null || !result.done) continue;
+      if (result.health == DiagnosisHealth.unavailable) {
+        _selected.add(site.id);
+      } else {
+        _selected.remove(site.id);
+      }
+    }
+  }
+
   void _run() {
     if (_running) return;
     final targets = _sources.where((s) => _selected.contains(s.id)).toList();
@@ -270,13 +284,18 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
     final task = _detectLoop(targets);
     _detectTask = task;
     task.whenComplete(() {
-      if (mounted) setState(() => _running = false);
+      if (mounted) {
+        setState(() {
+          _running = false;
+          _pruneSelectionAfterDetection(targets);
+        });
+      }
       DiaryService.add('[诊断] 完整检测结束');
     });
   }
 
   /// 开始检测：对已选中的可见源只做「搜索/列表」一步，秒级出结果。
-  /// 若未选中任何源，则开始检测全部可见源。
+  /// 未选中任何源时弹提醒，不检测，避免误把全部源都跑一遍。
   void _quickRun() {
     if (_running) return;
     final visible = _visibleSources;
@@ -287,7 +306,13 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
       return;
     }
     final selected = visible.where((s) => _selected.contains(s.id)).toList();
-    final targets = selected.isEmpty ? visible : selected;
+    if (selected.isEmpty) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('请先选择要检测的片源')));
+      return;
+    }
+    final targets = selected;
     setState(() {
       _running = true;
       for (final site in targets) {
@@ -298,22 +323,57 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
     final task = _quickDetectLoop(targets);
     _detectTask = task;
     task.whenComplete(() {
-      if (mounted) setState(() => _running = false);
+      if (mounted) {
+        setState(() {
+          _running = false;
+          _pruneSelectionAfterDetection(targets);
+        });
+      }
       DiaryService.add('[诊断] 开始检测结束');
     });
   }
 
-  /// 开始检测：所有源并发执行，每个源内部有 6 秒短超时。
-  /// 这样无网络/卡死的源不会排队拖慢整批——总耗时约等于最慢单源（≤6 秒）。
+  /// 开始检测：有限并发窗口（最多 4 个），完成一个补一个。
+  /// 不能无限制全并发——几十个源同时跑脚本解析/网络请求会互抢 CPU 与带宽，
+  /// 把本可 2 秒完成的重源（如一次返回数千条的分类接口）拖过 6 秒超时而误判不可用。
+  /// 仍超时（多为并发争抢的偶发）的源，在负载回落后串行补测一次，兼顾快与准。
   Future<void> _quickDetectLoop(List<SourceSite> targets) async {
-    await Future.wait(
-      targets.map((site) async {
-        final result = await _diagnostics.quickProbe(site);
-        if (!mounted) return;
-        setState(() => _results[site.id] = result);
-        DiaryService.add('[诊断] 开始检测 ${site.name}：${result.summary}');
-      }),
-    );
+    const concurrency = 4;
+    final queue = List<SourceSite>.from(targets);
+    final timedOut = <SourceSite>[];
+
+    Future<void> runOne(SourceSite site, {bool retry = false}) async {
+      final result = await _diagnostics.quickProbe(site);
+      // 只补测「连接超时」——其它失败（如模块明确报错）重测也是同样结果，白等 6 秒。
+      if (!retry && result.steps.any((s) => s.info.contains('连接超时'))) {
+        timedOut.add(site);
+      }
+      if (!mounted) return;
+      setState(() => _results[site.id] = result);
+      DiaryService.add('[诊断] 开始检测 ${site.name}：${result.summary}');
+    }
+
+    Future<void> worker() async {
+      while (queue.isNotEmpty) {
+        final site = queue.removeAt(0);
+        await runOne(site);
+      }
+    }
+
+    final workers = concurrency < targets.length ? concurrency : targets.length;
+    await Future.wait(List.generate(workers, (_) => worker()));
+
+    // 超时源在并发回落后串行补测一次，救回被拖慢的好源。
+    for (final site in timedOut) {
+      if (!mounted) return;
+      setState(() {
+        _results[site.id] = DiagnosisResult(
+          running: true,
+          mode: DiagnosisMode.standard,
+        );
+      });
+      await runOne(site, retry: true);
+    }
   }
 
   Future<void> _detectLoop(List<SourceSite> targets) async {
