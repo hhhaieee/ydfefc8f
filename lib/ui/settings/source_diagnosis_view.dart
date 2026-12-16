@@ -299,14 +299,17 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
     });
   }
 
+  /// 快速检测：所有源并发执行，每个源内部有 6 秒短超时。
+  /// 这样无网络/卡死的源不会排队拖慢整批——总耗时约等于最慢单源（≤6 秒）。
   Future<void> _quickDetectLoop(List<SourceSite> targets) async {
-    for (final site in targets) {
-      if (!mounted) return;
-      final result = await _diagnostics.quickProbe(site);
-      if (!mounted) return;
-      setState(() => _results[site.id] = result);
-      DiaryService.add('[诊断] 快速检测 ${site.name}：${result.summary}');
-    }
+    await Future.wait(
+      targets.map((site) async {
+        final result = await _diagnostics.quickProbe(site);
+        if (!mounted) return;
+        setState(() => _results[site.id] = result);
+        DiaryService.add('[诊断] 快速检测 ${site.name}：${result.summary}');
+      }),
+    );
   }
 
   Future<void> _detectLoop(List<SourceSite> targets) async {

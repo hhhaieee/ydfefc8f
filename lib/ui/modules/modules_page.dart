@@ -11,6 +11,7 @@ import '../../biometric_auth.dart';
 import '../../core_bridge.dart';
 import '../../local_store.dart';
 import '../../models.dart';
+import '../../source_account.dart';
 import '../../source_modules.dart';
 import '../app_scope.dart';
 import '../settings/settings_rows.dart';
@@ -1470,6 +1471,56 @@ ButtonStyle _cardButton(ColorScheme colors, {bool primary = false}) =>
       foregroundColor: primary ? colors.onPrimaryContainer : null,
     );
 
+/// 模块卡片上的「诊断」按钮：仅在该模块已登录时显示。
+/// 未登录的模块诊断数据为空，显示按钮没有意义，故渲染为零尺寸占位，不撑大卡片。
+class _DiagnoseButton extends StatefulWidget {
+  const _DiagnoseButton({
+    required this.source,
+    required this.onPressed,
+    required this.style,
+  });
+  final String source;
+  final VoidCallback onPressed;
+  final ButtonStyle? style;
+
+  @override
+  State<_DiagnoseButton> createState() => _DiagnoseButtonState();
+}
+
+class _DiagnoseButtonState extends State<_DiagnoseButton> {
+  AppRepository get _repository => AppScope.of(context).repository;
+  bool _loggedIn = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  Future<void> _load() async {
+    final source = widget.source;
+    final account = await _repository
+        .sourceAccount(source)
+        .catchError((_) => const SourceAccount());
+    if (mounted && widget.source == source && account.loggedIn) {
+      setState(() => _loggedIn = true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => _loggedIn
+      ? FocusRing(
+          radius: 20,
+          child: FilledButton.tonalIcon(
+            style: widget.style,
+            onPressed: widget.onPressed,
+            icon: const Icon(Icons.monitor_heart_outlined),
+            label: const Text('诊断'),
+          ),
+        )
+      : const SizedBox.shrink();
+}
+
 class _InstalledCard extends StatelessWidget {
   const _InstalledCard({
     required this.module,
@@ -1546,14 +1597,11 @@ class _InstalledCard extends StatelessWidget {
           ? const []
           : [
               // 诊断按钮紧贴卸载按钮左边，与卸载按钮同样大小。
-              FocusRing(
-                radius: 20,
-                child: FilledButton.tonalIcon(
-                  style: _cardButton(colors),
-                  onPressed: onDiagnose,
-                  icon: const Icon(Icons.monitor_heart_outlined),
-                  label: const Text('诊断'),
-                ),
+              // 仅「已登录」的模块才显示——未登录时诊断数据为空，显示无意义。
+              _DiagnoseButton(
+                source: module.id,
+                onPressed: onDiagnose,
+                style: _cardButton(colors),
               ),
               if (update != null) ...[
                 FocusRing(

@@ -193,11 +193,14 @@ class SourceDiagnostics {
   /// 计时执行一步，成功/失败都产出 [DiagnosisStep]。
   static Future<DiagnosisStep> timed(
     String name,
-    Future<String> Function() operation,
-  ) async {
+    Future<String> Function() operation, {
+    Duration? timeout,
+  }) async {
     final sw = Stopwatch()..start();
     try {
-      final info = await operation();
+      final info = timeout == null
+          ? await operation()
+          : await operation().timeout(timeout);
       sw.stop();
       return DiagnosisStep(
         name: name,
@@ -207,7 +210,11 @@ class SourceDiagnostics {
       );
     } catch (error) {
       sw.stop();
-      final failure = normalize(error);
+      // 快速检测设了短超时时，把 TimeoutException 显示成可读文案。
+      final effective = timeout != null && error is TimeoutException
+          ? DiagnosisFailure('连接超时（${timeout.inSeconds} 秒无响应）')
+          : normalize(error);
+      final failure = effective;
       return DiagnosisStep(
         name: name,
         ok: false,
@@ -231,6 +238,9 @@ class SourceDiagnostics {
         return _probeStandard(site);
     }
   }
+
+  /// 快速检测单源超时：无网络/卡死的源在此时间内失败，避免拖慢整批。
+  static const Duration quickTimeout = Duration(seconds: 6);
 
   /// 快速探测：只做「搜索/列表」一步，秒级判断源是否可用。
   /// 复用标准探测的第一步逻辑（搜索无结果则退化到分类列表），
@@ -260,7 +270,7 @@ class SourceDiagnostics {
         throw DiagnosisFailure('搜索与分类列表均返回 0 条');
       }
       return '${page.items.length} 条';
-    });
+    }, timeout: quickTimeout);
     return DiagnosisResult(
       steps: [step],
       done: true,
