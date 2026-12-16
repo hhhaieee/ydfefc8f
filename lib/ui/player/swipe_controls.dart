@@ -200,7 +200,12 @@ class _SwipeControlsState extends State<SwipeControls> {
   void _episodeEnd(DragEndDetails _) {
     final step = _episodeStep;
     _episodeCancel();
-    if (step != 0) unawaited(_session.play(_session.index + step));
+    if (step == 1 && !_session.hasNext && _session.detail.nextSeason != null) {
+      // 本季最后一集往下滑：跳下一季第一集。
+      unawaited(_session.next());
+    } else if (step != 0) {
+      unawaited(_session.play(_session.index + step));
+    }
   }
 
   void _episodeCancel() {
@@ -208,7 +213,7 @@ class _SwipeControlsState extends State<SwipeControls> {
   }
 
   String? _episodeLabel() => switch (_episodeStep) {
-    1 => _session.hasNext ? tr('松手播放下一集') : tr('已经是最后一集'),
+    1 => _session.hasNextOrSeason ? tr('松手播放下一集') : tr('已经是最后一集'),
     -1 => _session.hasPrevious ? tr('松手播放上一集') : tr('已经是第一集'),
     _ => null,
   };

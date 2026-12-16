@@ -309,6 +309,12 @@ class PlaybackSession extends ChangeNotifier {
   /// 令本回调不再触发，恢复常规点播连播；退出全屏回到刷剧态后重新生效。
   void Function()? onFeedEpisodeComplete;
 
+  /// 推荐沉浸刷剧：本剧「只有一集」且该集播放「真正跑完」时由 PlaybackPage 注入的回调。
+  /// 单集剧不发 onFeedEpisodeComplete（不进全屏），改由此回调通知 RecommendPage
+  /// 上滑换下一部剧（见 app_scope.recommendAdvanceDrama）。多集剧仍走进全屏链路。
+  /// 仅刷剧态（feedMode=true）生效，常规点播不触发。
+  void Function()? onFeedSingleEpisodeComplete;
+
   /// 推荐沉浸刷剧进出全屏时切换预开策略：
   /// - 刷剧态 feedMode=true：本剧下一集过半才预开，资源优先给下一剧预热；
   /// - 全屏态 feedMode=false：等同常规点播，本剧下一集尽早预开、长视频缓冲给本剧。
@@ -460,6 +466,9 @@ class PlaybackSession extends ChangeNotifier {
   DanmakuStyle get danmakuStyle => DanmakuStyle.of(store.playbackPreferences);
   bool get hasPrevious => _index > 0;
   bool get hasNext => _index + 1 < detail.episodes.length;
+  /// 是否还能「往后」：本季还有下一集，或本季播完但有下一季。
+  /// 供常规播放器/画中画/系统媒体控制的「下一集」按钮启用判断使用。
+  bool get hasNextOrSeason => hasNext || detail.nextSeason != null;
   String get qualityLabel {
     final plan = _plan;
     if (plan != null && plan.local) {
@@ -594,7 +603,7 @@ class PlaybackSession extends ChangeNotifier {
         duration: opened ? state.duration : Duration.zero,
         rate: state.rate,
         hasPrevious: hasPrevious,
-        hasNext: hasNext,
+        hasNext: hasNextOrSeason,
       ),
       _mediaCommand,
     );
@@ -775,16 +784,36 @@ class PlaybackSession extends ChangeNotifier {
       _queueRecovery('early_completion');
       return;
     }
-    // 推荐沉浸刷剧：刷剧态本集进度跑完，先交给 page 进全屏（竖屏样式），
-    // 随后在这里继续切下一集，二者在同一处决策，消除双监听竞态。
-    // 进全屏时 setFeedMode(false) 已把预开策略切回常规点播，切集后全屏内
-    // 直接接着播下一集，不会停在已播完的本集。
-    if (_foreground && feedMode && onFeedEpisodeComplete != null) {
-      onFeedEpisodeComplete!();
-      if (hasNext && !_sleepAtEpisodeEnd) {
-        unawaited(play(_index + 1));
+    // 推荐沉浸刷剧：刷剧态本集进度跑完，按「本剧集数 / 当前集位置 / 有无下一季」收尾：
+    // 1) 本剧只有一集：不进全屏，通知 RecommendPage 上滑换下一部剧；
+    // 2) 本剧还有下一集：先交给 page 进全屏（竖屏样式），随后切下一集；
+    // 3) 本剧最后一集（多集）+ 有下一季：进全屏后切下一季第一集；
+    // 4) 本剧最后一集（多集）+ 无下一季：进全屏后回到本剧第一集，循环播放。
+    // 「进全屏 + 切集」在同一处决策，消除双监听竞态；进全屏时 setFeedMode(false)
+    // 已把预开策略切回常规点播，切集后全屏内直接接着播，不会停在已播完的本集。
+    if (_foreground && feedMode) {
+      if (detail.episodes.length == 1 && onFeedSingleEpisodeComplete != null) {
+        // 只有一集：不进全屏，换下一部剧；睡眠定时到点则停播。
+        onFeedSingleEpisodeComplete!();
+        if (_sleepAtEpisodeEnd) _clearSleep();
+        return;
       }
-      return;
+      if (onFeedEpisodeComplete != null) {
+        onFeedEpisodeComplete!();
+        if (!_sleepAtEpisodeEnd) {
+          if (hasNext) {
+            // 还有下一集：进全屏播下一集。
+            unawaited(play(_index + 1));
+          } else if (detail.nextSeason != null) {
+            // 本季最后一集且有下一季：进全屏切下一季第一集。
+            unawaited(_playNextSeason());
+          } else {
+            // 本季最后一集且无下一季：进全屏回本剧第一集循环。
+            unawaited(play(0));
+          }
+        }
+        return;
+      }
     }
     if (_foreground && hasNext && !_sleepAtEpisodeEnd) {
       unawaited(play(_index + 1));
@@ -1577,9 +1606,16 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   Future<bool> next() async {
-    if (!hasNext) return false;
-    await play(_index + 1);
-    return true;
+    if (hasNext) {
+      await play(_index + 1);
+      return true;
+    }
+    // 常规播放器本季最后一集：手动「下一集」跳下一季第一集。
+    if (detail.nextSeason != null && !_advancingSeason) {
+      await _playNextSeason();
+      return true;
+    }
+    return false;
   }
 
   Future<bool> previous() async {

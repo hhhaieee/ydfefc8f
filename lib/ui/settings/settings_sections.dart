@@ -738,9 +738,8 @@ class SettingsSection extends StatelessWidget {
               enabled: editable,
               onTap: () => _editProxy(context, settings),
             ),
-            // 已存代理列表：并入本卡片，添加代理在最上方，新添加的排在列表最前。
-            ..._savedProxiesRows(context, settings, editable),
             // 代理连通性检测：填写检测目标并通过当前代理发起请求，展示已连接/延迟。
+            // 「添加代理 / 已存代理」统一收进「代理地址」弹窗内，不在卡片里平铺。
             _proxyPingTile(context, settings, editable),
           ],
         ],
@@ -750,108 +749,6 @@ class SettingsSection extends StatelessWidget {
   }
 
   /// 代理连通性检测区块：可填写检测目标地址，并展示最近一次 ping 结果。
-  /// 已保存的代理地址列表：新添加的排在最前，点击条目即可选用该地址作为手动代理。
-  /// 返回「已存代理」相关的一组平铺 widget，直接并入「代理地址」所在卡片，
-  /// 避免再嵌一张独立卡片（用户要求放在同一张卡片里）。添加代理固定排在最上方。
-  List<Widget> _savedProxiesRows(
-    BuildContext context,
-    ResourceSettings settings,
-    bool editable,
-  ) {
-    final colors = Theme.of(context).colorScheme;
-    final proxies = store.savedProxies;
-    final current = settings.proxyUrl;
-    return [
-      Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-        child: Text(
-          tr('已存代理'),
-          style: TextStyle(color: colors.onSurfaceVariant, fontSize: 13),
-        ),
-      ),
-      ListTile(
-        leading: Icon(Icons.add, color: colors.primary),
-        title: Text(
-          tr('添加代理'),
-          style: TextStyle(color: colors.primary),
-        ),
-        enabled: editable,
-        onTap: editable ? () => _addSavedProxy(context, settings) : null,
-      ),
-      for (final address in proxies)
-        _savedProxyRow(
-          context,
-          settings,
-          address,
-          current == address,
-          editable,
-        ),
-    ];
-  }
-
-  Widget _savedProxyRow(
-    BuildContext context,
-    ResourceSettings settings,
-    String address,
-    bool selected,
-    bool editable,
-  ) {
-    final colors = Theme.of(context).colorScheme;
-    final result = store.proxyPingResult;
-    final checking = store.proxyPinging;
-    final status = selected
-        ? switch (result) {
-            null => checking ? tr('检测中…') : tr('尚未检测'),
-            final r when r.ok =>
-              '${tr('已连接')}${r.latencyLabel.isNotEmpty ? ', Ping: ${r.latencyLabel}' : ''}',
-            final r =>
-              '${tr('未连接')}${r.message.isNotEmpty ? ' · ${r.message}' : ''}',
-          }
-        : '';
-    final statusColor = selected
-        ? switch (result) {
-            null => colors.onSurfaceVariant,
-            final r when r.ok => colors.primary,
-            _ => colors.error,
-          }
-        : colors.onSurfaceVariant;
-    return ListTile(
-      leading: Icon(
-        selected ? Icons.check : Icons.circle_outlined,
-        color: selected ? colors.primary : colors.onSurfaceVariant,
-      ),
-      title: Text(address),
-      subtitle: status.isEmpty
-          ? null
-          : Text(status, style: TextStyle(color: statusColor, fontSize: 13)),
-      trailing: IconButton(
-        icon: Icon(Icons.info_outline, color: colors.primary),
-        tooltip: tr('代理详情'),
-        onPressed: () =>
-            _showSavedProxyInfo(context, settings, address, editable),
-      ),
-      enabled: editable,
-      onTap: editable
-          ? () => _selectSavedProxy(context, settings, address)
-          : null,
-    );
-  }
-
-  /// 添加新代理地址，存到列表最前并立即选用、检测。
-  Future<void> _addSavedProxy(
-    BuildContext context,
-    ResourceSettings settings,
-  ) async {
-    final address = await showDialog<String>(
-      context: context,
-      builder: (_) => const _ProxyDialog(initial: ''),
-    );
-    if (address == null || !context.mounted) return;
-    await store.addSavedProxy(address);
-    if (!context.mounted) return;
-    await _selectSavedProxy(context, settings, address);
-  }
-
   /// 选用某个已存代理作为当前手动代理并重新检测。
   Future<void> _selectSavedProxy(
     BuildContext context,
@@ -928,12 +825,41 @@ class SettingsSection extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SettingsTile(
-          title: tr('检测地址'),
-          subtitle: tr('通过当前代理访问该地址以检测连通性与延迟，仅保存在本机'),
-          value: target.isEmpty ? tr('未设置') : target,
-          enabled: editable,
-          onTap: () => _editPingTarget(context, settings),
+        // 注释独占一行放在地址上方，避免用 SettingsTile 左右排布时
+        // 长注释被地址挤压成竖排。标题、注释、地址自上而下排列。
+        TileFocus(
+          builder: (focusNode) => InkWell(
+            focusNode: focusNode,
+            onTap: editable ? () => _editPingTarget(context, settings) : null,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 12, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(tr('检测地址')),
+                  const SizedBox(height: 4),
+                  Text(
+                    tr('通过当前代理访问该地址以检测连通性与延迟，仅保存在本机'),
+                    style: TextStyle(color: colors.onSurfaceVariant, fontSize: 13),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          target.isEmpty ? tr('未设置') : target,
+                          style: Theme.of(context).textTheme.bodyMedium
+                              ?.copyWith(color: colors.onSurfaceVariant),
+                        ),
+                      ),
+                      Icon(Icons.chevron_right_rounded,
+                          size: 20, color: colors.onSurfaceVariant),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
@@ -1043,6 +969,8 @@ class SettingsSection extends StatelessWidget {
         store: store,
         sourceProxy: true,
         savedProxies: store.savedProxies,
+        onDeleteSaved: (address) =>
+            _showSavedProxyInfo(context, settings, address, true),
         onSave: (address) async {
           await store.addSavedProxy(address);
           if (!context.mounted) return;
@@ -1069,6 +997,9 @@ class SettingsSection extends StatelessWidget {
       builder: (_) => _ProxyDialog(
         initial: settings.proxyUrl,
         store: store,
+        savedProxies: store.savedProxies,
+        onDeleteSaved: (address) =>
+            _showSavedProxyInfo(context, settings, address, true),
         onSave: (address) async {
           await store.addSavedProxy(address);
           if (!context.mounted) return;
@@ -1313,6 +1244,7 @@ class _ProxyDialog extends StatefulWidget {
     required this.initial,
     this.store,
     this.onSave,
+    this.onDeleteSaved,
     this.savedProxies = const [],
     this.sourceProxy = false,
   });
@@ -1327,6 +1259,9 @@ class _ProxyDialog extends StatefulWidget {
 
   /// 可复用的已存代理地址；点选后填入输入框（供单模块代理弹窗复用全局已存地址）。
   final List<String> savedProxies;
+
+  /// 删除某个已存代理地址（带确认）。传入后「已存代理」列表显示详情/删除入口。
+  final Future<void> Function(String address)? onDeleteSaved;
 
   /// true 表示这是单模块手动代理弹窗：ping 用独立的单模块状态，
   /// 读写 sourceProxyPingResult，不覆盖「我的」开关显示的全局代理 ping 结果。
@@ -1401,6 +1336,106 @@ class _ProxyDialogState extends State<_ProxyDialog> {
     );
   }
 
+  /// 弹窗内的「已存代理」区块：+添加代理（清空输入框准备新增）+ 逐条已存地址。
+  /// 点选地址即填入并选用，详情按钮进入删除确认。整体收进本弹窗，不再外放卡片。
+  Widget _savedProxiesSection(BuildContext context) {
+    final store = widget.store;
+    // 用 store 作为监听源：删除后 _notify 会刷新列表（widget.savedProxies 只是快照）。
+    if (store == null) return _savedProxyList(context, widget.savedProxies);
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) => _savedProxyList(context, store.savedProxies),
+    );
+  }
+
+  Widget _savedProxyList(BuildContext context, List<String> proxies) {
+    final colors = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: 12),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Text(
+            tr('已存代理'),
+            style: TextStyle(color: colors.onSurfaceVariant, fontSize: 13),
+          ),
+        ),
+        const SizedBox(height: 4),
+        // +添加代理：清空输入框，让用户直接输入新地址后点「保存」。
+        ListTile(
+          dense: true,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+          leading: Icon(Icons.add, color: colors.primary),
+          title:
+              Text(tr('添加代理'), style: TextStyle(color: colors.primary)),
+          onTap: () {
+            _address.clear();
+            _error = null;
+            _onChanged('');
+          },
+        ),
+        for (final address in proxies) _savedProxyDialogRow(context, address),
+      ],
+    );
+  }
+
+  /// 已存代理列表中的一行：选中态、地址、当前地址的 ping 状态，以及详情/删除入口。
+  Widget _savedProxyDialogRow(BuildContext context, String address) {
+    final colors = Theme.of(context).colorScheme;
+    final selected = _activeAddress == address;
+    final store = widget.store;
+    String status = '';
+    Color statusColor = colors.onSurfaceVariant;
+    if (selected && store != null) {
+      final result = widget.sourceProxy
+          ? store.sourceProxyPingResult
+          : store.proxyPingResult;
+      final checking = widget.sourceProxy
+          ? store.sourceProxyPinging
+          : store.proxyPinging;
+      switch (result) {
+        case null:
+          status = checking ? tr('检测中…') : tr('尚未检测');
+        case final r when r.ok:
+          status = '${tr('已连接')}${r.latencyLabel.isNotEmpty ? ', Ping: ${r.latencyLabel}' : ''}';
+          statusColor = colors.primary;
+        case final r:
+          status = '${tr('未连接')}${r.message.isNotEmpty ? ' · ${r.message}' : ''}';
+          statusColor = colors.error;
+      }
+    }
+    return ListTile(
+      dense: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+      leading: Icon(
+        selected ? Icons.check : Icons.circle_outlined,
+        color: selected ? colors.primary : colors.onSurfaceVariant,
+      ),
+      title: Text(address),
+      subtitle: status.isEmpty
+          ? null
+          : Text(status, style: TextStyle(color: statusColor, fontSize: 12)),
+      trailing: widget.onDeleteSaved == null
+          ? null
+          : IconButton(
+              icon: Icon(Icons.info_outline, color: colors.primary, size: 20),
+              tooltip: tr('代理详情'),
+              onPressed: () => unawaited(widget.onDeleteSaved!(address)),
+            ),
+      onTap: () {
+        _address.text = address;
+        _error = null;
+        _onChanged(address);
+        // 全局代理弹窗：点选即保存并检测（与外放列表行为一致）。
+        // 单模块弹窗：仅填入输入框，由用户点「保存」确认。
+        if (widget.onSave != null && !widget.sourceProxy) {
+          unawaited(_submit());
+        }
+      },
+    );
+  }
+
   @override
   void dispose() {
     _address.dispose();
@@ -1460,38 +1495,9 @@ class _ProxyDialogState extends State<_ProxyDialog> {
               errorText: _error,
             ),
           ),
-          if (widget.savedProxies.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            Text(
-              tr('从已存代理选择'),
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-                fontSize: 13,
-              ),
-            ),
-            const SizedBox(height: 6),
-            SizedBox(
-              height: 36,
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    for (final saved in widget.savedProxies)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: ActionChip(
-                          label: Text(saved, style: const TextStyle(fontSize: 12)),
-                          onPressed: () {
-                            _address.text = saved;
-                            _onChanged(saved);
-                          },
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          ],
+          // 已存代理与「添加代理」统一收进本弹窗：+添加代理清空输入框准备新增，
+          // 点选已存地址即填入并选用、检测；详情按钮进入删除确认。
+          _savedProxiesSection(context),
           if (widget.store != null) ...[
             const SizedBox(height: 12),
             _pingStatus(context, widget.store!),

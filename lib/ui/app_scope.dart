@@ -23,6 +23,12 @@ final ValueNotifier<int> recommendSwitchSource = ValueNotifier<int>(0);
 /// 全局信号，与设备/iPad 无关，iPhone/iPad 一致生效。
 final ValueNotifier<int> recommendYield = ValueNotifier<int>(0);
 
+/// 推荐刷剧「本剧只有一集、播完换下一部剧」请求信号（值 +1 表示一次请求）。
+/// 只作用于推荐沉浸刷剧：单集剧进度条走完时不进全屏，由播放页发此信号，
+/// RecommendPage 监听后上滑换下一部剧。多集剧的播完进全屏/切集仍走原链路。
+/// 放这里避免播放页与推荐页互相导入；全局信号，与设备/iPad 无关。
+final ValueNotifier<int> recommendAdvanceDrama = ValueNotifier<int>(0);
+
 bool get desktopPlatform => switch (defaultTargetPlatform) {
   TargetPlatform.windows ||
   TargetPlatform.macOS ||

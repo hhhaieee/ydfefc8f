@@ -74,13 +74,15 @@ Future<(PlaybackSession, FakePlayer)> _open(
   bool autoplay = true,
   bool feedMode = false,
   bool recordHistory = true,
+  int episodeCount = 3,
+  DramaDetail? detailOverride,
   PlaybackPlan? seedPlan,
 }) async {
   final player = FakePlayer();
   final session = PlaybackSession(
     repository: repository,
     store: store,
-    detail: dramaDetail(_show, count: 3),
+    detail: detailOverride ?? dramaDetail(_show, count: episodeCount),
     player: player,
     standby: standby,
     index: index,
@@ -181,6 +183,70 @@ void main() {
     expect(session.index, 2);
     expect(player.opened, hasLength(1));
     expect(store.watched(_show.id)!.episode, 3);
+  });
+
+  test('normal player: next() on the last season jumps to the next season first episode', () async {
+    final repository = _PlaybackRepository();
+    final store = await openStore();
+    final season2 = drama('show-s2', title: '测试剧第二季');
+    final base = dramaDetail(_show, count: 3);
+    final detailWithSeasons = DramaDetail(
+      _show,
+      base.episodes,
+      seasons: [
+        DramaSeason(number: 1, drama: _show),
+        DramaSeason(number: 2, drama: season2),
+      ],
+    );
+    repository.details[season2.id] = dramaDetail(season2, count: 3);
+    final (session, _) = await _open(
+      repository,
+      store,
+      detailOverride: detailWithSeasons,
+      index: 2, // 本季最后一集
+    );
+
+    expect(session.hasNext, isFalse);
+    expect(session.hasNextOrSeason, isTrue);
+    final moved = await session.next();
+    for (var i = 0; i < 10; i++) {
+      await pumpEventQueue();
+    }
+
+    expect(moved, isTrue);
+    expect(session.detail.drama.id, season2.id);
+    expect(session.index, 0); // 下一季第一集
+  });
+
+  test('normal player: finishing the last season auto-advances to the next season first episode', () async {
+    final repository = _PlaybackRepository();
+    final store = await openStore();
+    final season2 = drama('show-s2', title: '测试剧第二季');
+    final base = dramaDetail(_show, count: 3);
+    final detailWithSeasons = DramaDetail(
+      _show,
+      base.episodes,
+      seasons: [
+        DramaSeason(number: 1, drama: _show),
+        DramaSeason(number: 2, drama: season2),
+      ],
+    );
+    repository.details[season2.id] = dramaDetail(season2, count: 3);
+    final (session, player) = await _open(
+      repository,
+      store,
+      detailOverride: detailWithSeasons,
+      index: 2, // 本季最后一集
+    );
+
+    player.progress(_seconds(99.5), duration: _seconds(100));
+    player.finish();
+    for (var i = 0; i < 10; i++) {
+      await pumpEventQueue();
+    }
+
+    expect(session.detail.drama.id, season2.id);
+    expect(session.index, 0); // 下一季第一集
   });
 
   test('a player error switches to the other route at the same spot', () async {
@@ -523,6 +589,128 @@ void main() {
       await pumpEventQueue();
       expect(repository.preloaded, contains(2));
       expect(session.standbyIndex, 1);
+    },
+  );
+
+  test(
+    'feed mode: finishing a middle episode enters fullscreen and plays the next one',
+    () async {
+      final repository = _PlaybackRepository();
+      final store = await openStore();
+      final (session, player) = await _open(
+        repository,
+        store,
+        feedMode: true,
+      );
+      var fullscreenCalls = 0;
+      var advanceCalls = 0;
+      session.onFeedEpisodeComplete = () => fullscreenCalls++;
+      session.onFeedSingleEpisodeComplete = () => advanceCalls++;
+
+      // 第 1 集（共 3 集）播完：还有下一集 → 进全屏 + 播第 2 集。
+      player.progress(_seconds(99.5), duration: _seconds(100));
+      player.finish();
+      await pumpEventQueue();
+
+      expect(fullscreenCalls, 1);
+      expect(advanceCalls, 0);
+      expect(session.index, 1);
+    },
+  );
+
+  test(
+    'feed mode: finishing the last episode enters fullscreen and loops to the first',
+    () async {
+      final repository = _PlaybackRepository();
+      final store = await openStore();
+      final (session, player) = await _open(
+        repository,
+        store,
+        index: 2, // 共 3 集，最后一集
+        feedMode: true,
+      );
+      var fullscreenCalls = 0;
+      var advanceCalls = 0;
+      session.onFeedEpisodeComplete = () => fullscreenCalls++;
+      session.onFeedSingleEpisodeComplete = () => advanceCalls++;
+
+      player.progress(_seconds(99.5), duration: _seconds(100));
+      player.finish();
+      await pumpEventQueue();
+
+      expect(fullscreenCalls, 1);
+      expect(advanceCalls, 0);
+      expect(session.index, 0); // 回到本剧第一集
+    },
+  );
+
+  test(
+    'feed mode: finishing the last episode with a next season enters fullscreen and plays its first episode',
+    () async {
+      final repository = _PlaybackRepository();
+      final store = await openStore();
+      final season2 = drama('show-s2', title: '测试剧第二季');
+      final base = dramaDetail(_show, count: 3);
+      final detailWithSeasons = DramaDetail(
+        _show,
+        base.episodes,
+        seasons: [
+          DramaSeason(number: 1, drama: _show),
+          DramaSeason(number: 2, drama: season2),
+        ],
+      );
+      // 下一季要有可播剧集，_switchSeason 才能成功切过去。
+      repository.details[season2.id] = dramaDetail(season2, count: 3);
+      final (session, player) = await _open(
+        repository,
+        store,
+        detailOverride: detailWithSeasons,
+        index: 2, // 本季共 3 集，最后一集
+        feedMode: true,
+      );
+      var fullscreenCalls = 0;
+      var advanceCalls = 0;
+      session.onFeedEpisodeComplete = () => fullscreenCalls++;
+      session.onFeedSingleEpisodeComplete = () => advanceCalls++;
+
+      player.progress(_seconds(99.5), duration: _seconds(100));
+      player.finish();
+      // 切季跨多次 await（saveProgress/detail/play），多泵几轮确保落定。
+      for (var i = 0; i < 10; i++) {
+        await pumpEventQueue();
+      }
+
+      expect(fullscreenCalls, 1);
+      expect(advanceCalls, 0);
+      expect(session.detail.drama.id, season2.id); // 切到下一季
+      expect(session.index, 0); // 下一季第一集
+    },
+  );
+
+  test(
+    'feed mode: a single-episode drama advances without entering fullscreen',
+    () async {
+      final repository = _PlaybackRepository();
+      final store = await openStore();
+      final (session, player) = await _open(
+        repository,
+        store,
+        episodeCount: 1,
+        feedMode: true,
+      );
+      var fullscreenCalls = 0;
+      var advanceCalls = 0;
+      session.onFeedEpisodeComplete = () => fullscreenCalls++;
+      session.onFeedSingleEpisodeComplete = () => advanceCalls++;
+
+      player.progress(_seconds(99.5), duration: _seconds(100));
+      player.finish();
+      await pumpEventQueue();
+
+      expect(advanceCalls, 1); // 换下一部剧
+      expect(fullscreenCalls, 0); // 不进全屏
+      expect(session.index, 0);
+      expect(player.opened, hasLength(1)); // 本剧不切集
     },
   );
 

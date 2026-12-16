@@ -83,6 +83,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
     // 推荐刷剧：注入本集播完回调，由 session 在真正播完时调用进全屏，
     // 与 session 的自动切下一集在同一处决策，消除双监听竞态。
     _session.onFeedEpisodeComplete = _feedEpisodeComplete;
+    _session.onFeedSingleEpisodeComplete = _feedSingleEpisodeComplete;
     _bind();
     WidgetsBinding.instance.addPostFrameCallback((_) => _sync());
   }
@@ -102,6 +103,12 @@ class _PlaybackPageState extends State<PlaybackPage> {
     unawaited(_pipPosition?.cancel());
     if (identical(_session.onFeedEpisodeComplete, _feedEpisodeComplete)) {
       _session.onFeedEpisodeComplete = null;
+    }
+    if (identical(
+      _session.onFeedSingleEpisodeComplete,
+      _feedSingleEpisodeComplete,
+    )) {
+      _session.onFeedSingleEpisodeComplete = null;
     }
     _pageScope.dispose();
     if (_padFullscreen.value) _applyPadFullscreen(false);
@@ -160,6 +167,13 @@ class _PlaybackPageState extends State<PlaybackPage> {
     _enterFeedFullscreen(forcePortraitStyle: true);
   }
 
+  /// 推荐刷剧「本剧只有一集」播完的回调（由 session._completed 在刷剧态调用）。
+  /// 不进全屏，改为向 RecommendPage 发信号上滑换下一部剧。
+  void _feedSingleEpisodeComplete() {
+    if (!widget.feedMode || !mounted) return;
+    recommendAdvanceDrama.value++;
+  }
+
   /// 仅把播放状态与真实位置同步给系统画中画（点播 timeRange 基准）。
   void _syncPipPosition() {
     if (!mounted) return;
@@ -173,7 +187,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
       aspectRatio: session.aspectRatio,
       playing: session.player.state.playing,
       hasPrevious: session.hasPrevious,
-      hasNext: session.hasNext,
+      hasNext: session.hasNextOrSeason,
       iosPlayer: session.player,
       // autoEnter 只反映「用户是否选了自动画中画模式」，绝不含 playing：
       // 换集/暂停瞬间 playing=false 会把 autoEnter 同步成 false，原生据此误摘
@@ -204,7 +218,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
       aspectRatio: session.aspectRatio,
       playing: playing,
       hasPrevious: session.hasPrevious,
-      hasNext: session.hasNext,
+      hasNext: session.hasNextOrSeason,
       iosPlayer: iosVideo ? session.player : null,
       // autoEnter 只反映「用户是否选了自动画中画模式」，绝不含 playing：
       // 换集/暂停瞬间 playing=false 会把 autoEnter 同步成 false，原生据此误摘

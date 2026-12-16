@@ -1062,7 +1062,9 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
                 ),
         ),
         IconButton(
-          onPressed: session.hasNext ? () => unawaited(session.next()) : null,
+          onPressed: session.hasNextOrSeason
+              ? () => unawaited(session.next())
+              : null,
           icon: const Icon(Icons.skip_next_rounded, size: 40),
           color: Colors.white,
           disabledColor: Colors.white38,

@@ -195,7 +195,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   void _episode(int direction) {
     final target = _playback.index + direction;
     if (target < 0) return _say(tr('已经是第一集'));
-    if (target >= _episodes.length) return _say(tr('已经是最后一集'));
+    if (target >= _episodes.length) {
+      // 本季最后一集继续往后：跳下一季第一集。
+      if (direction > 0 && _playback.detail.nextSeason != null) {
+        unawaited(_playback.next());
+        return;
+      }
+      return _say(tr('已经是最后一集'));
+    }
     unawaited(_playback.play(target));
     _say(tr('第 {0} 集', [_episodes[target].number]));
   }

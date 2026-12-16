@@ -301,6 +301,7 @@ class _RecommendPageState extends State<RecommendPage> {
     recommendActive.addListener(_onActiveChanged);
     recommendFullscreen.addListener(_onFullscreenChanged);
     recommendSwitchSource.addListener(_onSwitchSourceRequest);
+    recommendAdvanceDrama.addListener(_onAdvanceDrama);
     // 初始 seed 用时间戳，保证每次进推荐页顺序都不同。
     _shuffleSeed = DateTime.now().microsecondsSinceEpoch;
     // 模块排序/卸载、站源开关、隐藏片源解锁都会 notify store，监听后同步刷新选源。
@@ -491,6 +492,13 @@ class _RecommendPageState extends State<RecommendPage> {
     setState(() => _fullscreen = recommendFullscreen.value);
   }
 
+  /// 推荐刷剧「本剧只有一集播完」：上滑换下一部剧，不进全屏。
+  /// 只有当前推荐页处于活跃、且未在标准全屏态时才换剧（全屏态有自己的切集）。
+  void _onAdvanceDrama() {
+    if (!mounted || !_pageActive || _fullscreen || _items.isEmpty) return;
+    _step(1);
+  }
+
   /// 播放设置面板「推荐换源」触发：先退出可能的全屏态，再弹出选源面板。
   /// 延迟到帧后执行，确保触发方的设置面板已 pop、context 稳定。
   void _onSwitchSourceRequest() {
@@ -514,6 +522,7 @@ class _RecommendPageState extends State<RecommendPage> {
     recommendActive.removeListener(_onActiveChanged);
     recommendFullscreen.removeListener(_onFullscreenChanged);
     recommendSwitchSource.removeListener(_onSwitchSourceRequest);
+    recommendAdvanceDrama.removeListener(_onAdvanceDrama);
     widget.store.removeListener(_onSourcesChanged);
     _resetWarm();
     _pages.dispose();

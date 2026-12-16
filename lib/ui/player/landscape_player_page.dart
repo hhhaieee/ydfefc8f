@@ -1076,7 +1076,9 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
               _icon(
                 Icons.skip_next_rounded,
                 tr('下一集'),
-                session.hasNext ? () => unawaited(session.next()) : null,
+                session.hasNextOrSeason
+                    ? () => unawaited(session.next())
+                    : null,
                 iconSize: 28,
               ),
               const Spacer(),

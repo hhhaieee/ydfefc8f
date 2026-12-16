@@ -68,8 +68,17 @@ class PlayerInputController {
       case PlayerInputAction.nextEpisode || PlayerInputAction.previousEpisode:
         final direction = action == PlayerInputAction.nextEpisode ? 1 : -1;
         final index = playback.index + direction;
-        if (index < 0 || index >= playback.detail.episodes.length) {
-          onHint?.call(index < 0 ? tr('已经是第一集') : tr('已经是最后一集'));
+        if (index < 0) {
+          onHint?.call(tr('已经是第一集'));
+          return;
+        }
+        if (index >= playback.detail.episodes.length) {
+          // 本季最后一集继续往后：跳下一季第一集。
+          if (direction > 0 && playback.detail.nextSeason != null) {
+            unawaited(playback.next());
+            return;
+          }
+          onHint?.call(tr('已经是最后一集'));
           return;
         }
         unawaited(playback.play(index));

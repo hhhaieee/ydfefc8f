@@ -297,7 +297,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
 
   bool _enabled(FocusNode node) =>
       node == _previous && _session.hasPrevious ||
-      node == _next && _session.hasNext ||
+      node == _next && _session.hasNextOrSeason ||
       node == _speed && _session.ready ||
       node == _quality && _session.ready && !_session.local ||
       node == _play ||

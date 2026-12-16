@@ -789,7 +789,9 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
         _icon(
           Icons.skip_next_rounded,
           tr('下一集'),
-          _session.hasNext ? () => unawaited(_session.next()) : null,
+          _session.hasNextOrSeason
+              ? () => unawaited(_session.next())
+              : null,
         ),
         const SizedBox(width: 8),
         Text(clock, maxLines: 1, style: clockStyle),
