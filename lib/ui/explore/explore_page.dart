@@ -416,7 +416,21 @@ class ExplorePageState extends State<ExplorePage> {
     final hero = _hero(explore, tab);
     final items = explore.itemsIn(tab);
     if (feed.items.isEmpty) {
-      return FadeSwitcher(child: _status(feed, inset));
+      // 空/错误状态也要挂在可滚动结构上并绑定本页 controller：
+      // 否则 StatusView 不可滚动、发不出滚动通知，顶部模块栏被 HideOnScroll
+      // 隐藏后下滑也无法恢复（用户看到「无法把顶部资源显示出来」）。
+      return FadeSwitcher(
+        child: CustomScrollView(
+          controller: scroll,
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: _status(feed, inset),
+            ),
+          ],
+        ),
+      );
     }
     final phone = AppScope.formFactorOf(context) == FormFactor.phone;
     final desktop = AppScope.formFactorOf(context) == FormFactor.window;

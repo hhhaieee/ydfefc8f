@@ -61,6 +61,20 @@ List<SourceModule> _arranged(List<SourceModule> modules, List<String> order) {
   return [for (final id in order) ?byId.remove(id), ...byId.values];
 }
 
+/// 显示层排序：把关闭的模块沉到列表底部，组内仍保持用户自定义顺序。
+/// 只调整展示顺序，不主动写回持久化排序（用户拖拽排序仍照常保存）。
+List<SourceModule> _sinkDisabled(
+  List<SourceModule> modules,
+  bool Function(String id) enabled,
+) {
+  final on = <SourceModule>[];
+  final off = <SourceModule>[];
+  for (final module in modules) {
+    (enabled(module.id) ? on : off).add(module);
+  }
+  return [...on, ...off];
+}
+
 // 前三个 tab 都是「已安装」的子集视图，共用同一套批量操作。
 const _tabIndexInstalled = 0;
 const _tabIndexNormal = 1;
@@ -368,9 +382,12 @@ class _ModulesPageState extends State<ModulesPage>
   /// 当前已安装类 tab、经分级与搜索过滤后的模块，供列表与批量全选使用。
   /// 三个 tab 共用：普通只看非限制级，限制只看限制级，已安装看全部。
   List<SourceModule> get _batchCandidates {
-    var modules = _arranged(
-      _modules ?? const <SourceModule>[],
-      _moving ?? [for (final site in SourceSite.allValues) site.id],
+    var modules = _sinkDisabled(
+      _arranged(
+        _modules ?? const <SourceModule>[],
+        _moving ?? [for (final site in SourceSite.allValues) site.id],
+      ),
+      _store.sourceEnabled,
     );
     final adultFilter = _installedTabAdultFilter;
     if (adultFilter != null) {
@@ -595,9 +612,12 @@ class _ModulesPageState extends State<ModulesPage>
 
   Widget _installedTab({bool? adultFilter}) {
     var modules = switch (_modules) {
-      final loaded? => _arranged(
-        loaded,
-        _moving ?? [for (final site in SourceSite.allValues) site.id],
+      final loaded? => _sinkDisabled(
+        _arranged(
+          loaded,
+          _moving ?? [for (final site in SourceSite.allValues) site.id],
+        ),
+        _store.sourceEnabled,
       ),
       null => null,
     };
