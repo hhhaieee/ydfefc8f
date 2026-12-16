@@ -77,6 +77,17 @@ Map<String, String> get _sourceProxyModes => {
   'follow': tr('跟随全局'),
   ..._proxyModes,
 };
+
+/// 代理设置里「站源单独设置」列表显示的站源分组。
+/// 隐藏片源锁打开（[adultLocked]）时隐藏限制级站源，解锁后恢复显示；抽成纯函数便于测试。
+Map<String, String> visibleProxyGroups({
+  required Iterable<SourceSite> sites,
+  required bool adultLocked,
+}) => {
+  for (final site in sites)
+    if (!adultLocked || !site.adult) site.groupId: site.groupName,
+};
+
 const _counts = {1: '1', 2: '2', 3: '3', 4: '4', 5: '5', 6: '6'};
 Map<AndroidPlayerEngine, String> get _androidEngines => {
   AndroidPlayerEngine.exoplayer: tr('ExoPlayer（默认）'),
@@ -874,9 +885,11 @@ class SettingsSection extends StatelessWidget {
     ResourceSettings settings,
     bool editable,
   ) {
-    final groups = <String, String>{
-      for (final site in SourceSite.allValues) site.groupId: site.groupName,
-    };
+    // 隐藏片源锁打开时，限制级站源不进入代理分组列表；解锁后由 ListenableBuilder 监听 store 自动刷新。
+    final groups = visibleProxyGroups(
+      sites: SourceSite.allValues,
+      adultLocked: store.adultLocked,
+    );
     if (groups.isEmpty) return const [];
     return [
       _Note(tr('站源单独设置后，该站源的请求、播放与下载优先使用这里的方式')),
