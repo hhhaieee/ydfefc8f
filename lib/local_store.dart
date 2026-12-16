@@ -724,6 +724,36 @@ class LocalStore extends ChangeNotifier {
 
   int _proxyPingEpoch = 0;
 
+  /// 单模块手动代理的连通性检测结果（内存态，不持久化）。
+  /// 与全局代理结果分开保存：全局结果供「我的」代理开关与代理地址设置页使用，
+  /// 单模块结果只供单模块手动代理弹窗使用，避免两者互相覆盖对方的 ping 速度。
+  ProxyPingResult? _sourceProxyPingResult;
+  ProxyPingResult? get sourceProxyPingResult => _sourceProxyPingResult;
+  bool get sourceProxyPinging => _sourceProxyPingChecking;
+  bool _sourceProxyPingChecking = false;
+
+  /// 通过 [proxyUrl]（单模块手动代理选中的地址）访问检测目标，
+  /// 只更新单模块代理的 ping 状态，不影响「我的」代理开关显示的全局结果。
+  Future<void> refreshSourceProxyPing(String proxyUrl) async {
+    final target = proxyPingTarget;
+    final epoch = ++_sourceProxyPingEpoch;
+    if (target.isEmpty || proxyUrl.isEmpty) {
+      _sourceProxyPingResult = null;
+      _sourceProxyPingChecking = false;
+      _notify();
+      return;
+    }
+    _sourceProxyPingChecking = true;
+    _notify();
+    final result = await pingThroughProxy(proxyUrl: proxyUrl, target: target);
+    if (epoch != _sourceProxyPingEpoch || _disposed) return;
+    _sourceProxyPingResult = result;
+    _sourceProxyPingChecking = false;
+    _notify();
+  }
+
+  int _sourceProxyPingEpoch = 0;
+
   /// 每次进入/点击「我的」页自增，供代理开关据此重新 ping。
   final ValueNotifier<int> mineTabTick = ValueNotifier(0);
 

@@ -459,8 +459,9 @@ class _ProxyQuickToggleState extends State<ProxyQuickToggle> {
       trailing: Switch(
         value: _on,
         onChanged: _admin ? _toggle : null,
-        // 只改白色圆点颜色，椭圆轨道保持主题色随主题变化。
+        // 只改白色圆点颜色；椭圆轨道显式固定为主题色，避免 M3 依据 thumb 颜色把轨道一起染色。
         activeThumbColor: thumbColor,
+        activeTrackColor: Theme.of(context).colorScheme.primary,
       ),
       onTap: () async {
         // 在代理设置页改了连接方式后返回，重新读取真实状态，避免开关不同步。

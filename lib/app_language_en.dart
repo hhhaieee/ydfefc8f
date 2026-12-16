@@ -1432,5 +1432,6 @@ const englishTexts = <String, String>{
   '已存代理': 'Saved proxies',
   '添加代理': 'Add proxy',
   '代理详情': 'Proxy details',
+  '从已存代理选择': 'Choose from saved proxies',
   '请输入合规的代理地址，如 http://127.0.0.1:7890': 'Enter a valid proxy address, e.g. http://127.0.0.1:7890',
 };

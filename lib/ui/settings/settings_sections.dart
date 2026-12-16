@@ -37,6 +37,47 @@ import 'player_bindings_settings.dart';
 import 'storage_view.dart';
 import 'webdav_card.dart';
 
+/// 校验代理地址是否合规（与 Go 层 validateProxy 对齐并加严 host）：
+/// - scheme 必须是 http/https/socks5/socks5h；
+/// - host 必须是完整 IPv4（4 段、每段 0-255）或合法域名；
+/// - 不能有 query/fragment，path 只能为空或 '/'；
+/// - 端口若有必须在 1-65535。
+///
+/// 供代理地址弹窗、单模块代理弹窗共用，决定「保存」按钮是否可用。
+bool isValidProxyAddress(String raw) {
+  final value = raw.trim();
+  if (value.isEmpty) return false;
+  final uri = Uri.tryParse(value);
+  if (uri == null) return false;
+  const schemes = {'http', 'https', 'socks5', 'socks5h'};
+  if (!schemes.contains(uri.scheme.toLowerCase())) return false;
+  if (uri.hasQuery || uri.hasFragment) return false;
+  final path = uri.path;
+  if (path.isNotEmpty && path != '/') return false;
+  final host = uri.host.toLowerCase();
+  if (host.isEmpty) return false;
+  // 纯数字+点的 host 必须是完整 IPv4（4 段、每段 0-255），否则视为残缺 IP 拒绝。
+  final looksLikeIp = RegExp(r'^[\d.]+$').hasMatch(host);
+  final ipv4 = RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(host);
+  if (looksLikeIp) {
+    if (!ipv4) return false;
+    for (final part in host.split('.')) {
+      final n = int.tryParse(part);
+      if (n == null || n < 0 || n > 255) return false;
+    }
+  } else {
+    // 域名：允许字母/数字/连字符，各标签以字母数字开头结尾，至少一个点或 localhost。
+    if (host != 'localhost') {
+      final domain = RegExp(
+        r'^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$',
+      );
+      if (!domain.hasMatch(host)) return false;
+    }
+  }
+  if (uri.hasPort && (uri.port < 1 || uri.port > 65535)) return false;
+  return true;
+}
+
 enum SettingsGroup {
   appearance('外观', Icons.palette_outlined),
   playback('播放', Icons.play_arrow_rounded),
@@ -697,8 +738,8 @@ class SettingsSection extends StatelessWidget {
               enabled: editable,
               onTap: () => _editProxy(context, settings),
             ),
-            // 已存代理列表：可添加并快速选择，新添加的排在最前。
-            _savedProxiesCard(context, settings, editable),
+            // 已存代理列表：并入本卡片，添加代理在最上方，新添加的排在列表最前。
+            ..._savedProxiesRows(context, settings, editable),
             // 代理连通性检测：填写检测目标并通过当前代理发起请求，展示已连接/延迟。
             _proxyPingTile(context, settings, editable),
           ],
@@ -710,7 +751,9 @@ class SettingsSection extends StatelessWidget {
 
   /// 代理连通性检测区块：可填写检测目标地址，并展示最近一次 ping 结果。
   /// 已保存的代理地址列表：新添加的排在最前，点击条目即可选用该地址作为手动代理。
-  Widget _savedProxiesCard(
+  /// 返回「已存代理」相关的一组平铺 widget，直接并入「代理地址」所在卡片，
+  /// 避免再嵌一张独立卡片（用户要求放在同一张卡片里）。添加代理固定排在最上方。
+  List<Widget> _savedProxiesRows(
     BuildContext context,
     ResourceSettings settings,
     bool editable,
@@ -718,39 +761,32 @@ class SettingsSection extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final proxies = store.savedProxies;
     final current = settings.proxyUrl;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-          child: Text(
-            tr('已存代理'),
-            style: TextStyle(color: colors.onSurfaceVariant, fontSize: 13),
-          ),
+    return [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+        child: Text(
+          tr('已存代理'),
+          style: TextStyle(color: colors.onSurfaceVariant, fontSize: 13),
         ),
-        SettingsCard(
-          children: [
-            ListTile(
-              leading: Icon(Icons.add, color: colors.primary),
-              title: Text(
-                tr('添加代理'),
-                style: TextStyle(color: colors.primary),
-              ),
-              enabled: editable,
-              onTap: editable ? () => _addSavedProxy(context, settings) : null,
-            ),
-            for (final address in proxies)
-              _savedProxyRow(
-                context,
-                settings,
-                address,
-                current == address,
-                editable,
-              ),
-          ],
+      ),
+      ListTile(
+        leading: Icon(Icons.add, color: colors.primary),
+        title: Text(
+          tr('添加代理'),
+          style: TextStyle(color: colors.primary),
         ),
-      ],
-    );
+        enabled: editable,
+        onTap: editable ? () => _addSavedProxy(context, settings) : null,
+      ),
+      for (final address in proxies)
+        _savedProxyRow(
+          context,
+          settings,
+          address,
+          current == address,
+          editable,
+        ),
+    ];
   }
 
   Widget _savedProxyRow(
@@ -997,15 +1033,28 @@ class SettingsSection extends StatelessWidget {
     ResourceSettings settings,
     String group,
   ) async {
-    final address = await showDialog<String>(
+    final current = settings.sourceProxies[group]?.url ?? '';
+    // 与全局代理地址弹窗一致：打开即对当前单模块代理 ping；可选全局已存地址；
+    // 保存成功留在弹窗看速度；新地址也存入全局已存列表。
+    await showDialog<void>(
       context: context,
-      builder: (_) =>
-          _ProxyDialog(initial: settings.sourceProxies[group]?.url ?? ''),
-    );
-    if (address == null || !context.mounted) return;
-    await _saveResource(
-      context,
-      settings.withSourceProxy(group, SourceProxy('manual', address)),
+      builder: (_) => _ProxyDialog(
+        initial: current,
+        store: store,
+        sourceProxy: true,
+        savedProxies: store.savedProxies,
+        onSave: (address) async {
+          await store.addSavedProxy(address);
+          if (!context.mounted) return;
+          await _saveResource(
+            context,
+            settings.withSourceProxy(group, SourceProxy('manual', address)),
+          );
+          if (!context.mounted) return;
+          // 单模块地址 ping 写入独立状态，不覆盖「我的」开关显示的全局结果。
+          await store.refreshSourceProxyPing(address);
+        },
+      ),
     );
   }
 
@@ -1013,17 +1062,20 @@ class SettingsSection extends StatelessWidget {
     BuildContext context,
     ResourceSettings settings,
   ) async {
-    final address = await showDialog<String>(
+    // 传 store + onSave：打开即对当前地址 ping；保存成功后留在弹窗看新地址速度，
+    // 由「取消/关闭」按钮退出。仅合规地址才会走到 onSave（格式错误无法保存）。
+    await showDialog<void>(
       context: context,
-      // 传入 store：打开弹窗时对当前选中的代理地址 ping 一次并显示速度。
-      builder: (_) => _ProxyDialog(initial: settings.proxyUrl, store: store),
+      builder: (_) => _ProxyDialog(
+        initial: settings.proxyUrl,
+        store: store,
+        onSave: (address) async {
+          await store.addSavedProxy(address);
+          if (!context.mounted) return;
+          await _selectSavedProxy(context, settings, address);
+        },
+      ),
     );
-    // 只有地址合规、保存成功后才继续选用并 ping 新地址；格式错误时弹窗不会返回地址。
-    if (address == null || !context.mounted) return;
-    // 保存成功后存入已存列表（置顶），选用后再 ping 新地址并展示速度。
-    await store.addSavedProxy(address);
-    if (!context.mounted) return;
-    await _selectSavedProxy(context, settings, address);
   }
 
   List<Widget> _about(BuildContext context) {
@@ -1257,11 +1309,28 @@ class _Note extends StatelessWidget {
 }
 
 class _ProxyDialog extends StatefulWidget {
-  const _ProxyDialog({required this.initial, this.store});
+  const _ProxyDialog({
+    required this.initial,
+    this.store,
+    this.onSave,
+    this.savedProxies = const [],
+    this.sourceProxy = false,
+  });
   final String initial;
 
   /// 传入后，打开弹窗即对「当前选中的代理地址」ping 一次并展示速度。
   final LocalStore? store;
+
+  /// 传入后，点「保存」校验合规即执行保存 + ping，但弹窗不关闭，便于当场看新地址速度。
+  /// 不传则保持原行为：保存即关闭弹窗并返回地址（添加代理 / 单站源代理两处）。
+  final Future<void> Function(String address)? onSave;
+
+  /// 可复用的已存代理地址；点选后填入输入框（供单模块代理弹窗复用全局已存地址）。
+  final List<String> savedProxies;
+
+  /// true 表示这是单模块手动代理弹窗：ping 用独立的单模块状态，
+  /// 读写 sourceProxyPingResult，不覆盖「我的」开关显示的全局代理 ping 结果。
+  final bool sourceProxy;
 
   @override
   State<_ProxyDialog> createState() => _ProxyDialogState();
@@ -1270,14 +1339,20 @@ class _ProxyDialog extends StatefulWidget {
 class _ProxyDialogState extends State<_ProxyDialog> {
   late final _address = TextEditingController(text: widget.initial);
   String? _error;
+  String _activeAddress = '';
+  bool _saving = false;
 
   @override
   void initState() {
     super.initState();
     // 打开代理地址弹窗：仅对当前正在使用的代理地址 ping 一次（不是输入框里的新值）。
+    _activeAddress = widget.initial;
     final store = widget.store;
-    if (store != null && widget.initial.isNotEmpty) {
-      unawaited(store.refreshProxyPing(widget.initial));
+    if (store != null && _activeAddress.isNotEmpty) {
+      // 单模块代理 ping 单模块地址并写入独立状态；全局代理写全局状态。
+      unawaited(widget.sourceProxy
+          ? store.refreshSourceProxyPing(_activeAddress)
+          : store.refreshProxyPing(_activeAddress));
     }
   }
 
@@ -1287,8 +1362,13 @@ class _ProxyDialogState extends State<_ProxyDialog> {
     return ListenableBuilder(
       listenable: store,
       builder: (context, _) {
-        final result = store.proxyPingResult;
-        final checking = store.proxyPinging;
+        // 单模块弹窗显示单模块地址的 ping 速度；全局弹窗显示全局地址的速度。
+        final result = widget.sourceProxy
+            ? store.sourceProxyPingResult
+            : store.proxyPingResult;
+        final checking = widget.sourceProxy
+            ? store.sourceProxyPinging
+            : store.proxyPinging;
         final status = switch (result) {
           null => checking ? tr('检测中…') : tr('尚未检测'),
           final r when r.ok =>
@@ -1327,27 +1407,34 @@ class _ProxyDialogState extends State<_ProxyDialog> {
     super.dispose();
   }
 
-  /// 校验代理地址是否合规：scheme 必须是 http/https/socks5，且 host 非空。
-  /// 只有合规地址才允许保存，避免「输一个字」就触发保存与 ping。
-  static bool _isValid(String value) {
-    final uri = Uri.tryParse(value);
-    if (uri == null) return false;
-    const schemes = {'http', 'https', 'socks5'};
-    return schemes.contains(uri.scheme.toLowerCase()) && uri.host.isNotEmpty;
-  }
+  bool get _isValidInput => isValidProxyAddress(_address.text);
 
   void _onChanged(String value) {
-    if (_error == null) return;
-    setState(() => _error = _isValid(value.trim()) ? null : _error);
+    // 输入过程中实时刷新错误提示与保存按钮可用状态。
+    if (mounted) setState(() {});
   }
 
-  void _submit() {
+  Future<void> _submit() async {
     final address = _address.text.trim();
-    if (_isValid(address)) {
+    if (!isValidProxyAddress(address)) {
+      setState(() => _error = tr('请输入合规的代理地址，如 http://127.0.0.1:7890'));
+      return;
+    }
+    final onSave = widget.onSave;
+    if (onSave == null) {
+      // 未传回调（添加代理 / 单站源代理）：保持原行为，保存即关闭并返回地址。
       Navigator.pop(context, address);
       return;
     }
-    setState(() => _error = tr('请输入合规的代理地址，如 http://127.0.0.1:7890'));
+    // 代理地址弹窗：保存成功后留在弹窗，把状态行切换到新地址，直接显示 ping 速度。
+    if (_saving) return;
+    setState(() => _saving = true);
+    await onSave(address);
+    if (!mounted) return;
+    setState(() {
+      _activeAddress = address;
+      _saving = false;
+    });
   }
 
   @override
@@ -1364,14 +1451,48 @@ class _ProxyDialogState extends State<_ProxyDialog> {
             autofocus: true,
             url: true,
             onChanged: _onChanged,
-            onSubmitted: (_) => _submit(),
+            onSubmitted: (_) {
+              if (_isValidInput) unawaited(_submit());
+            },
             decoration: InputDecoration(
               hintText: 'http://127.0.0.1:7890',
               helperText: tr('支持 HTTP、HTTPS、SOCKS5'),
               errorText: _error,
             ),
           ),
-          if (widget.store != null && widget.initial.isNotEmpty) ...[
+          if (widget.savedProxies.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text(
+              tr('从已存代理选择'),
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                fontSize: 13,
+              ),
+            ),
+            const SizedBox(height: 6),
+            SizedBox(
+              height: 36,
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final saved in widget.savedProxies)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ActionChip(
+                          label: Text(saved, style: const TextStyle(fontSize: 12)),
+                          onPressed: () {
+                            _address.text = saved;
+                            _onChanged(saved);
+                          },
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          if (widget.store != null) ...[
             const SizedBox(height: 12),
             _pingStatus(context, widget.store!),
           ],
@@ -1388,7 +1509,13 @@ class _ProxyDialogState extends State<_ProxyDialog> {
       ),
       FocusRing(
         radius: 20,
-        child: FilledButton(onPressed: _submit, child: Text(tr('保存'))),
+        child: FilledButton(
+          // 地址不合规或保存中时按钮置灰，无法保存。
+          onPressed: (_isValidInput && !_saving)
+              ? () => unawaited(_submit())
+              : null,
+          child: Text(_saving ? tr('检测中…') : tr('保存')),
+        ),
       ),
     ],
   );
