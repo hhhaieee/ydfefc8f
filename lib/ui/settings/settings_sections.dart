@@ -1334,51 +1334,6 @@ class _ProxyDialogState extends State<_ProxyDialog> {
     }
   }
 
-  /// 弹窗内实时显示当前代理的连通性与速度（监听 store 变化刷新）。
-  Widget _pingStatus(BuildContext context, LocalStore store) {
-    final colors = Theme.of(context).colorScheme;
-    return ListenableBuilder(
-      listenable: store,
-      builder: (context, _) {
-        // 单模块弹窗显示单模块地址的 ping 速度；全局弹窗显示全局地址的速度。
-        final result = widget.sourceProxy
-            ? store.sourceProxyPingResult
-            : store.proxyPingResult;
-        final checking = widget.sourceProxy
-            ? store.sourceProxyPinging
-            : store.proxyPinging;
-        final status = switch (result) {
-          null => checking ? tr('检测中…') : tr('尚未检测'),
-          final r when r.ok =>
-            '${tr('已连接')}${r.latencyLabel.isNotEmpty ? '，Ping: ${r.latencyLabel}' : ''}',
-          final r => '${tr('未连接')}${r.message.isNotEmpty ? ' · ${r.message}' : ''}',
-        };
-        final color = switch (result) {
-          null => colors.onSurfaceVariant,
-          final r when r.ok => colors.primary,
-          _ => colors.error,
-        };
-        return Row(
-          children: [
-            Icon(
-              result == null
-                  ? Icons.help_outline
-                  : result.ok
-                      ? Icons.check_circle_outline
-                      : Icons.error_outline,
-              size: 16,
-              color: color,
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(status, style: TextStyle(color: color, fontSize: 13)),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
   /// 弹窗内的「已存代理」区块：+添加代理（清空输入框准备新增）+ 逐条已存地址。
   /// 点选地址即填入并选用，详情按钮进入删除确认。整体收进本弹窗，不再外放卡片。
   Widget _savedProxiesSection(BuildContext context) {
@@ -1428,11 +1383,14 @@ class _ProxyDialogState extends State<_ProxyDialog> {
   /// 已存代理列表中的一行：选中态、地址、当前地址的 ping 状态，以及详情/删除入口。
   Widget _savedProxyDialogRow(BuildContext context, String address) {
     final colors = Theme.of(context).colorScheme;
-    final selected = _activeAddress == address;
+    // 打勾跟随输入框当前地址：点选/输入后即刻打勾，不必等到保存。
+    final selected = _address.text.trim() == address;
     final store = widget.store;
     String status = '';
     Color statusColor = colors.onSurfaceVariant;
-    if (selected && store != null) {
+    // ping 只在「打勾地址恰好是已保存并检测过的地址」时显示，避免给未保存的
+    // 新地址挂上旧地址的检测结果，也不让未打勾的行留着一份 ping。
+    if (selected && address == _activeAddress && store != null) {
       final result = widget.sourceProxy
           ? store.sourceProxyPingResult
           : store.proxyPingResult;
@@ -1469,17 +1427,13 @@ class _ProxyDialogState extends State<_ProxyDialog> {
               onPressed: () => unawaited(widget.onDeleteSaved!(address)),
             ),
       onTap: () {
+        // 点选只填入输入框并即时打勾，不自动保存；全局与单模块弹窗统一为
+        // 用户点「保存」才确定生效，避免「点一下就改了代理」的误操作。
         _address.text = address;
         _error = null;
         // 绑定这条已存地址：之后修改输入框再保存 = 编辑该条，而不是新增一条。
         _editingSaved = address;
         _onChanged(address);
-        // 全局代理弹窗：点选即保存并检测（与外放列表行为一致）。
-        // 此刻输入框值等于原地址，_submit 里新旧相同，不会触发替换。
-        // 单模块弹窗：仅填入输入框，由用户点「保存」确认。
-        if (widget.onSave != null && !widget.sourceProxy) {
-          unawaited(_submit());
-        }
       },
     );
   }
@@ -1606,12 +1560,9 @@ class _ProxyDialogState extends State<_ProxyDialog> {
                 ),
               ),
               // 已存代理与「添加代理」统一收进本弹窗：+添加代理清空输入框准备新增，
-              // 点选已存地址即填入并选用、检测；详情按钮进入删除确认。
+              // 点选已存地址即填入并打勾（须点保存才生效）；详情按钮进入删除确认。
+              // ping 只在选中的那一行内显示，不再于卡片下方重复一份。
               _savedProxiesSection(context),
-              if (widget.store != null) ...[
-                const SizedBox(height: 12),
-                _pingStatus(context, widget.store!),
-              ],
             ],
           ],
         ),
