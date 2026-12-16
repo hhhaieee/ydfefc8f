@@ -715,6 +715,36 @@ void main() {
   );
 
   test(
+    'feed mode: a single-episode drama stops at sleep-at-episode-end instead of advancing',
+    () async {
+      final repository = _PlaybackRepository();
+      final store = await openStore();
+      final (session, player) = await _open(
+        repository,
+        store,
+        episodeCount: 1,
+        feedMode: true,
+      );
+      var fullscreenCalls = 0;
+      var advanceCalls = 0;
+      session.onFeedEpisodeComplete = () => fullscreenCalls++;
+      session.onFeedSingleEpisodeComplete = () => advanceCalls++;
+      session.setSleepTimer(episodeEnd: true);
+      await pumpEventQueue();
+
+      player.progress(_seconds(99.5), duration: _seconds(100));
+      player.finish();
+      await pumpEventQueue();
+
+      expect(advanceCalls, 0); // 睡眠定时到点：不换下一部剧
+      expect(fullscreenCalls, 0); // 不进全屏
+      expect(session.paused, isTrue); // 停播
+      expect(session.sleepAtEpisodeEnd, isFalse); // 睡眠标志已清除
+      expect(player.opened, hasLength(1));
+    },
+  );
+
+  test(
     'fullscreen switches preload back to the current drama, feed mode keeps the next-drama cache',
     () async {
       final repository = _PlaybackRepository();

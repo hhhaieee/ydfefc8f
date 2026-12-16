@@ -793,9 +793,15 @@ class PlaybackSession extends ChangeNotifier {
     // 已把预开策略切回常规点播，切集后全屏内直接接着播，不会停在已播完的本集。
     if (_foreground && feedMode) {
       if (detail.episodes.length == 1 && onFeedSingleEpisodeComplete != null) {
-        // 只有一集：不进全屏，换下一部剧；睡眠定时到点则停播。
-        onFeedSingleEpisodeComplete!();
-        if (_sleepAtEpisodeEnd) _clearSleep();
+        // 只有一集：不进全屏。睡眠定时到点则停播，否则换下一部剧。
+        // 与其他收尾分支一致：_sleepAtEpisodeEnd 时不推进，避免先换剧再清标志导致定时失效。
+        if (_sleepAtEpisodeEnd) {
+          _clearSleep();
+          _stop();
+          _notify();
+        } else {
+          onFeedSingleEpisodeComplete!();
+        }
         return;
       }
       if (onFeedEpisodeComplete != null) {
