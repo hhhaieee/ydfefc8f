@@ -689,7 +689,7 @@ class SettingsSection extends StatelessWidget {
                         )
                 : null,
           ),
-          if (mode == 'manual')
+          if (mode == 'manual') ...[
             SettingsTile(
               title: tr('代理地址'),
               subtitle: tr('支持 HTTP、HTTPS、SOCKS5；仅保存在本机，不进入配置备份'),
@@ -697,11 +697,255 @@ class SettingsSection extends StatelessWidget {
               enabled: editable,
               onTap: () => _editProxy(context, settings),
             ),
+            // 已存代理列表：可添加并快速选择，新添加的排在最前。
+            _savedProxiesCard(context, settings, editable),
+            // 代理连通性检测：填写检测目标并通过当前代理发起请求，展示已连接/延迟。
+            _proxyPingTile(context, settings, editable),
+          ],
         ],
       ),
       if (settings != null) ..._sourceProxies(context, settings, editable),
     ];
   }
+
+  /// 代理连通性检测区块：可填写检测目标地址，并展示最近一次 ping 结果。
+  /// 已保存的代理地址列表：新添加的排在最前，点击条目即可选用该地址作为手动代理。
+  Widget _savedProxiesCard(
+    BuildContext context,
+    ResourceSettings settings,
+    bool editable,
+  ) {
+    final colors = Theme.of(context).colorScheme;
+    final proxies = store.savedProxies;
+    final current = settings.proxyUrl;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+          child: Text(
+            tr('已存代理'),
+            style: TextStyle(color: colors.onSurfaceVariant, fontSize: 13),
+          ),
+        ),
+        SettingsCard(
+          children: [
+            ListTile(
+              leading: Icon(Icons.add, color: colors.primary),
+              title: Text(
+                tr('添加代理'),
+                style: TextStyle(color: colors.primary),
+              ),
+              enabled: editable,
+              onTap: editable ? () => _addSavedProxy(context, settings) : null,
+            ),
+            for (final address in proxies)
+              _savedProxyRow(
+                context,
+                settings,
+                address,
+                current == address,
+                editable,
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _savedProxyRow(
+    BuildContext context,
+    ResourceSettings settings,
+    String address,
+    bool selected,
+    bool editable,
+  ) {
+    final colors = Theme.of(context).colorScheme;
+    final result = store.proxyPingResult;
+    final checking = store.proxyPinging;
+    final status = selected
+        ? switch (result) {
+            null => checking ? tr('检测中…') : tr('尚未检测'),
+            final r when r.ok =>
+              '${tr('已连接')}${r.latencyLabel.isNotEmpty ? ', Ping: ${r.latencyLabel}' : ''}',
+            final r =>
+              '${tr('未连接')}${r.message.isNotEmpty ? ' · ${r.message}' : ''}',
+          }
+        : '';
+    final statusColor = selected
+        ? switch (result) {
+            null => colors.onSurfaceVariant,
+            final r when r.ok => colors.primary,
+            _ => colors.error,
+          }
+        : colors.onSurfaceVariant;
+    return ListTile(
+      leading: Icon(
+        selected ? Icons.check : Icons.circle_outlined,
+        color: selected ? colors.primary : colors.onSurfaceVariant,
+      ),
+      title: Text(address),
+      subtitle: status.isEmpty
+          ? null
+          : Text(status, style: TextStyle(color: statusColor, fontSize: 13)),
+      trailing: IconButton(
+        icon: Icon(Icons.info_outline, color: colors.primary),
+        tooltip: tr('代理详情'),
+        onPressed: () =>
+            _showSavedProxyInfo(context, settings, address, editable),
+      ),
+      enabled: editable,
+      onTap: editable
+          ? () => _selectSavedProxy(context, settings, address)
+          : null,
+    );
+  }
+
+  /// 添加新代理地址，存到列表最前并立即选用、检测。
+  Future<void> _addSavedProxy(
+    BuildContext context,
+    ResourceSettings settings,
+  ) async {
+    final address = await showDialog<String>(
+      context: context,
+      builder: (_) => const _ProxyDialog(initial: ''),
+    );
+    if (address == null || !context.mounted) return;
+    await store.addSavedProxy(address);
+    if (!context.mounted) return;
+    await _selectSavedProxy(context, settings, address);
+  }
+
+  /// 选用某个已存代理作为当前手动代理并重新检测。
+  Future<void> _selectSavedProxy(
+    BuildContext context,
+    ResourceSettings settings,
+    String address,
+  ) async {
+    await _saveResource(
+      context,
+      settings.copyWith(proxyMode: 'manual', proxyUrl: address),
+    );
+    await _runPing(settings.copyWith(proxyUrl: address));
+  }
+
+  /// 已存代理的详情弹窗：展示地址并提供删除入口。
+  Future<void> _showSavedProxyInfo(
+    BuildContext context,
+    ResourceSettings settings,
+    String address,
+    bool editable,
+  ) async {
+    final action = await showDialog<String>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: Text(tr('代理详情')),
+        content: Text(address),
+        actions: [
+          FocusRing(
+            radius: 20,
+            child: TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(tr('关闭')),
+            ),
+          ),
+          if (editable)
+            FocusRing(
+              radius: 20,
+              child: FilledButton(
+                onPressed: () => Navigator.pop(context, 'delete'),
+                child: Text(tr('删除')),
+              ),
+            ),
+        ],
+      ),
+    );
+    if (action != 'delete' || !context.mounted) return;
+    await store.removeSavedProxy(address);
+    if (!context.mounted) return;
+    if (settings.proxyUrl == address) {
+      await _saveResource(context, settings.copyWith(proxyUrl: ''));
+    }
+  }
+
+  /// 代理连通性检测区块：可填写检测目标地址，并展示最近一次 ping 结果。
+  Widget _proxyPingTile(
+    BuildContext context,
+    ResourceSettings settings,
+    bool editable,
+  ) {
+    final colors = Theme.of(context).colorScheme;
+    final target = store.proxyPingTarget;
+    final result = store.proxyPingResult;
+    final checking = store.proxyPinging;
+    final canPing = settings.proxyUrl.isNotEmpty && target.isNotEmpty;
+    final status = switch (result) {
+      null => checking ? tr('检测中…') : tr('尚未检测'),
+      final r when r.ok => '${tr('已连接')}${r.latencyLabel.isNotEmpty ? '，Ping: ${r.latencyLabel}' : ''}',
+      final r => '${tr('未连接')}${r.message.isNotEmpty ? ' · ${r.message}' : ''}',
+    };
+    final statusColor = switch (result) {
+      null => colors.onSurfaceVariant,
+      final r when r.ok => colors.primary,
+      _ => colors.error,
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SettingsTile(
+          title: tr('检测地址'),
+          subtitle: tr('通过当前代理访问该地址以检测连通性与延迟，仅保存在本机'),
+          value: target.isEmpty ? tr('未设置') : target,
+          enabled: editable,
+          onTap: () => _editPingTarget(context, settings),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          child: Row(
+            children: [
+              Icon(
+                result == null
+                    ? Icons.help_outline
+                    : result.ok
+                        ? Icons.check_circle_outline
+                        : Icons.error_outline,
+                size: 18,
+                color: statusColor,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  status,
+                  style: TextStyle(color: statusColor, fontSize: 13),
+                ),
+              ),
+              if (canPing && !checking)
+                TextButton(
+                  onPressed: () => _runPing(settings),
+                  child: Text(tr('重新检测')),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _editPingTarget(
+    BuildContext context,
+    ResourceSettings settings,
+  ) async {
+    final target = await showDialog<String>(
+      context: context,
+      builder: (_) => _PingTargetDialog(initial: store.proxyPingTarget),
+    );
+    if (target == null || !context.mounted) return;
+    await store.setProxyPingTarget(target);
+    await _runPing(settings);
+  }
+
+  Future<void> _runPing(ResourceSettings settings) =>
+      store.refreshProxyPing(settings.proxyUrl);
 
   List<Widget> _sourceProxies(
     BuildContext context,
@@ -771,13 +1015,14 @@ class SettingsSection extends StatelessWidget {
   ) async {
     final address = await showDialog<String>(
       context: context,
-      builder: (_) => _ProxyDialog(initial: settings.proxyUrl),
+      // 传入 store：打开输入框即对当前代理地址 ping，并在弹窗内显示速度。
+      builder: (_) => _ProxyDialog(initial: settings.proxyUrl, store: store),
     );
     if (address == null || !context.mounted) return;
-    await _saveResource(
-      context,
-      settings.copyWith(proxyMode: 'manual', proxyUrl: address),
-    );
+    // 填写的地址同样存入已存列表（置顶），选用后立即 ping 并展示速度。
+    await store.addSavedProxy(address);
+    if (!context.mounted) return;
+    await _selectSavedProxy(context, settings, address);
   }
 
   List<Widget> _about(BuildContext context) {
@@ -1011,8 +1256,12 @@ class _Note extends StatelessWidget {
 }
 
 class _ProxyDialog extends StatefulWidget {
-  const _ProxyDialog({required this.initial});
+  const _ProxyDialog({required this.initial, this.store});
   final String initial;
+
+  /// 传入后，打开弹窗即对当前代理地址 ping 一次，并在弹窗内展示速度。
+  /// 不传则保持原行为（仅输入与保存）。
+  final LocalStore? store;
 
   @override
   State<_ProxyDialog> createState() => _ProxyDialogState();
@@ -1020,6 +1269,57 @@ class _ProxyDialog extends StatefulWidget {
 
 class _ProxyDialogState extends State<_ProxyDialog> {
   late final _address = TextEditingController(text: widget.initial);
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    // 打开代理地址弹窗即 ping 当前正在使用的代理地址，速度由下方状态行实时展示。
+    final store = widget.store;
+    if (store != null && widget.initial.isNotEmpty) {
+      unawaited(store.refreshProxyPing(widget.initial));
+    }
+  }
+
+  /// 弹窗内实时显示当前代理的连通性与速度（监听 store 变化刷新）。
+  Widget _pingStatus(BuildContext context, LocalStore store) {
+    final colors = Theme.of(context).colorScheme;
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) {
+        final result = store.proxyPingResult;
+        final checking = store.proxyPinging;
+        final status = switch (result) {
+          null => checking ? tr('检测中…') : tr('尚未检测'),
+          final r when r.ok =>
+            '${tr('已连接')}${r.latencyLabel.isNotEmpty ? '，Ping: ${r.latencyLabel}' : ''}',
+          final r => '${tr('未连接')}${r.message.isNotEmpty ? ' · ${r.message}' : ''}',
+        };
+        final color = switch (result) {
+          null => colors.onSurfaceVariant,
+          final r when r.ok => colors.primary,
+          _ => colors.error,
+        };
+        return Row(
+          children: [
+            Icon(
+              result == null
+                  ? Icons.help_outline
+                  : result.ok
+                      ? Icons.check_circle_outline
+                      : Icons.error_outline,
+              size: 16,
+              color: color,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(status, style: TextStyle(color: color, fontSize: 13)),
+            ),
+          ],
+        );
+      },
+    );
+  }
 
   @override
   void dispose() {
@@ -1027,9 +1327,27 @@ class _ProxyDialogState extends State<_ProxyDialog> {
     super.dispose();
   }
 
+  /// 校验代理地址是否合规：scheme 必须是 http/https/socks5，且 host 非空。
+  /// 只有合规地址才允许保存，避免「输一个字」就触发保存与 ping。
+  static bool _isValid(String value) {
+    final uri = Uri.tryParse(value);
+    if (uri == null) return false;
+    const schemes = {'http', 'https', 'socks5'};
+    return schemes.contains(uri.scheme.toLowerCase()) && uri.host.isNotEmpty;
+  }
+
+  void _onChanged(String value) {
+    if (_error == null) return;
+    setState(() => _error = _isValid(value.trim()) ? null : _error);
+  }
+
   void _submit() {
     final address = _address.text.trim();
-    if (address.isNotEmpty) Navigator.pop(context, address);
+    if (_isValid(address)) {
+      Navigator.pop(context, address);
+      return;
+    }
+    setState(() => _error = tr('请输入合规的代理地址，如 http://127.0.0.1:7890'));
   }
 
   @override
@@ -1037,14 +1355,80 @@ class _ProxyDialogState extends State<_ProxyDialog> {
     title: Text(tr('代理地址')),
     content: SizedBox(
       width: 420,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          FormTextField(
+            controller: _address,
+            autofocus: true,
+            url: true,
+            onChanged: _onChanged,
+            onSubmitted: (_) => _submit(),
+            decoration: InputDecoration(
+              hintText: 'http://127.0.0.1:7890',
+              helperText: tr('支持 HTTP、HTTPS、SOCKS5'),
+              errorText: _error,
+            ),
+          ),
+          if (widget.store != null && widget.initial.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            _pingStatus(context, widget.store!),
+          ],
+        ],
+      ),
+    ),
+    actions: [
+      FocusRing(
+        radius: 20,
+        child: TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(tr('取消')),
+        ),
+      ),
+      FocusRing(
+        radius: 20,
+        child: FilledButton(onPressed: _submit, child: Text(tr('保存'))),
+      ),
+    ],
+  );
+}
+
+class _PingTargetDialog extends StatefulWidget {
+  const _PingTargetDialog({required this.initial});
+  final String initial;
+
+  @override
+  State<_PingTargetDialog> createState() => _PingTargetDialogState();
+}
+
+class _PingTargetDialogState extends State<_PingTargetDialog> {
+  late final _target = TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _target.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final value = _target.text.trim();
+    if (value.isNotEmpty) Navigator.pop(context, value);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(tr('检测地址')),
+    content: SizedBox(
+      width: 420,
       child: FormTextField(
-        controller: _address,
+        controller: _target,
         autofocus: true,
         url: true,
         onSubmitted: (_) => _submit(),
         decoration: InputDecoration(
-          hintText: 'http://127.0.0.1:7890',
-          helperText: tr('支持 HTTP、HTTPS、SOCKS5'),
+          hintText: 'https://www.google.com',
+          helperText: tr('通过代理访问该地址以检测连通性与延迟'),
         ),
       ),
     ),

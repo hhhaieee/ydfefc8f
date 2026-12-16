@@ -17,6 +17,7 @@ class FormTextField extends StatelessWidget {
     this.enabled = true,
     this.autofocus = false,
     this.maxLength,
+    this.onChanged,
     this.onSubmitted,
   });
   final TextEditingController controller;
@@ -28,6 +29,7 @@ class FormTextField extends StatelessWidget {
   final bool enabled;
   final bool autofocus;
   final int? maxLength;
+  final ValueChanged<String>? onChanged;
   final ValueChanged<String>? onSubmitted;
 
   @override
@@ -53,6 +55,7 @@ class FormTextField extends StatelessWidget {
           inputFormatters: [
             if (maxLength != null) LengthLimitingTextInputFormatter(maxLength),
           ],
+          onChanged: onChanged,
           onSubmitted: onSubmitted,
           decoration: decoration,
         );
@@ -97,6 +100,7 @@ class _TelevisionTextFieldState extends State<_TelevisionTextField> {
       maxLength: _field.maxLength,
       onChanged: (text) {
         if (mounted) _field.controller.text = text;
+        _field.onChanged?.call(text);
       },
       onDone: (text, submit) {
         if (!mounted) return;

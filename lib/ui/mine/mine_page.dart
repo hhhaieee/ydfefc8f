@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -352,7 +354,30 @@ class _ProxyQuickToggleState extends State<ProxyQuickToggle> {
   @override
   void initState() {
     super.initState();
+    widget.store.mineTabTick.addListener(_onMineTab);
     _load();
+  }
+
+  @override
+  void dispose() {
+    widget.store.mineTabTick.removeListener(_onMineTab);
+    super.dispose();
+  }
+
+  /// 每次点击「我的」菜单：代理开关打开时重新 ping 一次检测地址。
+  /// 打开代理开关本身也会经 _toggle → _load → _ping 立即测一次。
+  void _onMineTab() {
+    if (_on) unawaited(_ping());
+  }
+
+  Future<void> _ping() async {
+    try {
+      final settings = await widget.repository.resourceSettings();
+      if (settings.proxyMode != 'manual' || settings.proxyUrl.isEmpty) return;
+      await widget.store.refreshProxyPing(settings.proxyUrl);
+    } catch (_) {
+      // 读取设置失败时保留上次结果，不打断开关交互。
+    }
   }
 
   Future<void> _load() async {
@@ -363,6 +388,8 @@ class _ProxyQuickToggleState extends State<ProxyQuickToggle> {
         _mode = settings.proxyMode;
         _on = settings.proxyMode == 'manual' && settings.proxyUrl.isNotEmpty;
       });
+      // 首次进入「我的」且代理开关打开时，也测一次，避免红色提醒迟迟不出现。
+      if (_on) await _ping();
     } catch (_) {
       if (mounted) setState(() => _on = false);
     }
@@ -407,21 +434,39 @@ class _ProxyQuickToggleState extends State<ProxyQuickToggle> {
   }
 
   @override
-  Widget build(BuildContext context) => SettingsTile(
-    icon: SettingsGroup.proxy.icon,
-    title: SettingsGroup.proxy.label,
-    subtitle: _on
-        ? '已开启手动代理'
-        : switch (_mode) {
-            'direct' => '直连',
-            'manual' => '手动代理',
-            _ => '自动',
-          },
-    trailing: Switch(value: _on, onChanged: _admin ? _toggle : null),
-    onTap: () async {
-      // 在代理设置页改了连接方式后返回，重新读取真实状态，避免开关不同步。
-      await widget.onOpen();
-      if (mounted) await _load();
-    },
-  );
+  Widget build(BuildContext context) {
+    final result = widget.store.proxyPingResult;
+    // ping 只改变开关里的白色圆点：成功绿、失败红；外围椭圆保持主题色不变。
+    final Color? thumbColor = !_on || result == null
+        ? null
+        : result.ok
+            ? Colors.green
+            : Colors.red;
+    return SettingsTile(
+      icon: SettingsGroup.proxy.icon,
+      title: SettingsGroup.proxy.label,
+      subtitle: _on
+          ? switch (result) {
+              null => '已开启手动代理',
+              final r when r.ok => '代理已连接 · ${r.latencyLabel}',
+              _ => '代理连接失败 · ${result.message}',
+            }
+          : switch (_mode) {
+              'direct' => '直连',
+              'manual' => '手动代理',
+              _ => '自动',
+            },
+      trailing: Switch(
+        value: _on,
+        onChanged: _admin ? _toggle : null,
+        // 只改白色圆点颜色，椭圆轨道保持主题色随主题变化。
+        activeThumbColor: thumbColor,
+      ),
+      onTap: () async {
+        // 在代理设置页改了连接方式后返回，重新读取真实状态，避免开关不同步。
+        await widget.onOpen();
+        if (mounted) await _load();
+      },
+    );
+  }
 }

@@ -104,6 +104,7 @@ class _ProxySettingsPage extends StatefulWidget {
 
 class _ProxySettingsPageState extends State<_ProxySettingsPage> {
   ResourceSettingsEditor? _editor;
+  bool _pingedOnEnter = false;
 
   @override
   void didChangeDependencies() {
@@ -112,6 +113,24 @@ class _ProxySettingsPageState extends State<_ProxySettingsPage> {
       AppScope.of(context).repository,
       widget.store,
     )..load();
+    // 进入代理设置页即测一次连通性，展示图一所示的已连接/未连接与延迟。
+    if (!_pingedOnEnter) {
+      _pingedOnEnter = true;
+      _pingOnEnter();
+    }
+  }
+
+  Future<void> _pingOnEnter() async {
+    if (!mounted) return;
+    try {
+      final settings = await AppScope.of(context).repository.resourceSettings();
+      if (!mounted) return;
+      if (settings.proxyUrl.isNotEmpty && widget.store.proxyPingTarget.isNotEmpty) {
+        await widget.store.refreshProxyPing(settings.proxyUrl);
+      }
+    } catch (_) {
+      // 读取设置失败时保持上次结果，不影响页面展示。
+    }
   }
 
   @override

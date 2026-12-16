@@ -14,6 +14,7 @@ import 'local_profiles.dart';
 import 'local_snapshot.dart';
 import 'models.dart';
 import 'playback_preferences.dart';
+import 'proxy_ping.dart';
 import 'theme_color.dart';
 import 'webdav_sync_data.dart';
 
@@ -481,7 +482,21 @@ class LocalStore extends ChangeNotifier {
       for (final id in ids) {
         switches[id] = enabled;
       }
-      await _saveSettings({..._settings, 'sourceSwitches': switches});
+      final settings = <String, Object?>{
+        ..._settings,
+        'sourceSwitches': switches,
+      };
+      if (!enabled) {
+        // 批量关闭：把被关闭的源按当前相对顺序整体移到排序末尾并持久化，
+        // 与单个关闭行为一致，重开后保持在沉底位置。
+        final current = [for (final site in SourceSite.allValues) site.id];
+        final order = [
+          ...current.where((id) => !ids.contains(id)),
+          ...current.where((id) => ids.contains(id)),
+        ];
+        settings['sourceOrder'] = order;
+      }
+      await _saveSettings(settings);
     });
   }
 
@@ -494,7 +509,19 @@ class LocalStore extends ChangeNotifier {
       _requireAdmin();
       if (epoch != _epoch) throw StateError(tr('当前用户已变更，请重试'));
       final switches = {..._map(_settings['sourceSwitches']), source: enabled};
-      await _saveSettings({..._settings, 'sourceSwitches': switches});
+      final settings = <String, Object?>{
+        ..._settings,
+        'sourceSwitches': switches,
+      };
+      if (!enabled) {
+        // 关闭时把该源移到完整排序末尾并持久化：沉底位置固定下来，
+        // 之后重新开启也不会跳回原位（开启不回写排序）。
+        // 用 allValues 作基准而非 sourceOrder，确保未拖拽过的源也能正确沉底。
+        final current = [for (final site in SourceSite.allValues) site.id];
+        final order = current.where((id) => id != source).toList()..add(source);
+        settings['sourceOrder'] = order;
+      }
+      await _saveSettings(settings);
     });
   }
 
@@ -638,6 +665,69 @@ class LocalStore extends ChangeNotifier {
     final value = _settings['feedPreheatDepth'];
     return _feedPreheatDepths.contains(value) ? value as String : 'light';
   }
+
+  /// 代理连通性检测的目标地址（用户填写，用于通过代理访问以测速/判活）。
+  /// 仅保存在本机，不写入备份。空字符串表示未设置。
+  String get proxyPingTarget {
+    final value = _settings['proxyPingTarget'];
+    return value is String ? value.trim() : '';
+  }
+
+  Future<void> setProxyPingTarget(String value) =>
+      _setting('proxyPingTarget', value.trim());
+
+  /// 已保存的代理地址，最近添加的排在最前面。仅保存在本机，不写入备份。
+  List<String> get savedProxies =>
+      _list(_settings['savedProxies']).whereType<String>().toList();
+
+  /// 添加一个代理地址到已存列表最前面（去重，避免重复保存同一地址）。
+  Future<void> addSavedProxy(String value) {
+    final address = value.trim();
+    if (address.isEmpty) return Future.value();
+    return _setting('savedProxies', [
+      address,
+      ...savedProxies.where((item) => item != address),
+    ]);
+  }
+
+  /// 从已存代理列表移除指定地址。
+  Future<void> removeSavedProxy(String value) => _setting(
+    'savedProxies',
+    savedProxies.where((item) => item != value).toList(),
+  );
+
+  /// 最近一次代理连通性检测结果（内存态，不持久化）。
+  ProxyPingResult? _proxyPingResult;
+  ProxyPingResult? get proxyPingResult => _proxyPingResult;
+  bool get proxyPinging => _proxyPingChecking;
+  bool _proxyPingChecking = false;
+
+  /// 通过 [proxyUrl] 代理访问用户填写的检测目标，更新结果并通知监听者。
+  /// 并发调用以最后一次为准，避免「我的」页与代理设置页重复触发时相互覆盖。
+  Future<void> refreshProxyPing(String proxyUrl) async {
+    final target = proxyPingTarget;
+    final epoch = ++_proxyPingEpoch;
+    if (target.isEmpty || proxyUrl.isEmpty) {
+      _proxyPingResult = null;
+      _proxyPingChecking = false;
+      _notify();
+      return;
+    }
+    _proxyPingChecking = true;
+    _notify();
+    final result = await pingThroughProxy(proxyUrl: proxyUrl, target: target);
+    if (epoch != _proxyPingEpoch || _disposed) return;
+    _proxyPingResult = result;
+    _proxyPingChecking = false;
+    _notify();
+  }
+
+  int _proxyPingEpoch = 0;
+
+  /// 每次进入/点击「我的」页自增，供代理开关据此重新 ping。
+  final ValueNotifier<int> mineTabTick = ValueNotifier(0);
+
+  void noteMineTabOpened() => mineTabTick.value++;
 
   bool get historyTab => _flag('historyTab', true);
 
@@ -2015,6 +2105,7 @@ class LocalStore extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _syncListeners.clear();
+    mineTabTick.dispose();
     super.dispose();
   }
 }

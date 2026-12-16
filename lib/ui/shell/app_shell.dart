@@ -305,6 +305,7 @@ class AppShellState extends State<AppShell> {
   void _tap(AppTab tab) {
     HapticFeedback.mediumImpact();
     if (tab == AppTab.search) return _openSearch();
+    if (tab == AppTab.mine) widget.store.noteMineTabOpened();
     if (tab != _tab) return _select(tab);
     final navigator = _navigator;
     if (navigator != null && navigator.canPop()) {
