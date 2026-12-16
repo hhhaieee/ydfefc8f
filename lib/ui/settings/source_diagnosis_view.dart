@@ -191,7 +191,6 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
       'auto': '自动',
       'direct': '直连',
       'manual': '手动代理',
-      'clear': '清空',
     };
     final current = settings.sourceProxies[site.groupId]?.mode ?? 'follow';
     final choice = await showOptionDialog<String>(
@@ -214,7 +213,7 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
         site.groupId,
         SourceProxy('manual', address),
       );
-    } else if (choice == 'clear' || choice == 'follow') {
+    } else if (choice == 'follow') {
       next = settings.withSourceProxy(site.groupId, null);
     } else {
       next = settings.withSourceProxy(

@@ -289,8 +289,13 @@ class SourceDiagnostics {
   static const Duration quickTimeout = Duration(seconds: 6);
 
   /// 统一取剧入口：先试最稳的「分类首页」（前 3 个分类），任一有数据即用；
-  /// 全部为空再退到「通用词搜索」。两个入口都不依赖冷门关键词命中，
+  /// 再退到「通用词搜索」；最后试「推荐流」。三入口都不依赖冷门关键词命中，
   /// 避免旧版用 'a' 当搜索词导致大量好源被误判。快速检测与标准检测共用此入口。
+  ///
+  /// 推荐流兜底专治「单频道搬运型」源（如戏说台湾·B站）：这类源的 catalog 依赖
+  /// 上游接口偶发返回空、search 只是频道内标题过滤（通用词命中率为 0），
+  /// 但 recommendations（无限刷流）才是它真正能出数据的路径。诊断不测这条就会
+  /// 出现「刷剧正常、检测判死」的割裂。
   Future<({CatalogPage page, String source})> _pickProbePage(
     SourceSite site, {
     String query = '短剧',
@@ -330,6 +335,19 @@ class SourceDiagnostics {
       errors.add('搜索 0 条');
     } catch (error) {
       errors.add('搜索：${normalize(error).message}');
+    }
+
+    // 入口三（兜底）：推荐流 home_feed。单频道搬运源靠它出数据，
+    // 也是用户实际刷剧走的路径——任一入口有数据即判可用。
+    try {
+      const genre = 'home_feed';
+      final page = await repository.recommendations(site.id, genre, force: true);
+      if (page.items.isNotEmpty) {
+        return (page: page, source: '推荐流 ${page.items.length} 条');
+      }
+      errors.add('推荐流 0 条');
+    } catch (error) {
+      errors.add('推荐流：${normalize(error).message}');
     }
 
     throw DiagnosisFailure(errors.join('；'));
