@@ -8,6 +8,7 @@ import '../../core_bridge.dart';
 import '../../diary_service.dart';
 import '../../local_store.dart';
 import '../../models.dart';
+import '../../resource_settings.dart';
 import '../app_scope.dart';
 import '../widgets/focus_ring.dart';
 import 'settings_rows.dart';
@@ -39,6 +40,17 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
   /// 主检测循环（串行）。验证后重测会等它跑完再执行，避免并发卡死。
   Future<void>? _detectTask;
   late SourceDiagnostics _diagnostics;
+  /// 代理设置缓存，仅用于在诊断卡片上显示各源当前代理方式。
+  ResourceSettings? _settings;
+  /// 顶部搜索框：按模块名/标识过滤下方源列表。
+  final TextEditingController _queryController = TextEditingController();
+  String _query = '';
+
+  @override
+  void dispose() {
+    _queryController.dispose();
+    super.dispose();
+  }
 
   AppRepository get _repository => AppScope.of(context).repository;
 
@@ -60,6 +72,26 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
     return out;
   }
 
+  /// 按搜索关键字过滤后的可见源。空关键字时返回全部。
+  List<SourceSite> get _visibleSources {
+    final q = _query.trim().toLowerCase();
+    if (q.isEmpty) return _sources;
+    return _sources
+        .where(
+          (site) =>
+              site.name.toLowerCase().contains(q) ||
+              site.id.toLowerCase().contains(q) ||
+              site.groupName.toLowerCase().contains(q),
+        )
+        .toList();
+  }
+
+  /// 可见源是否全部被选中（用于全选/全不选切换按钮）。
+  bool get _allVisibleSelected {
+    final visible = _visibleSources;
+    return visible.isNotEmpty && visible.every((s) => _selected.contains(s.id));
+  }
+
   List<SourceSite> get _failingSources => _sources.where((site) {
     final result = _results[site.id];
     return result != null && result.done && !result.allOK;
@@ -72,6 +104,7 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
     _diagnostics = SourceDiagnostics(_repository, version: version);
     // 默认全选。
     _selected.addAll(_sources.map((s) => s.id));
+    _loadProxySettings();
     DiaryService.add('[诊断] 打开数据源诊断，共 ${_sources.length} 个片源');
   }
 
@@ -101,6 +134,109 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
       }
     });
     DiaryService.add('[诊断] ${on ? '开启' : '关闭'}片源 ${site.name}');
+  }
+
+  Future<void> _loadProxySettings() async {
+    if (!widget.store.profile.admin || widget.store.locked) return;
+    try {
+      final settings = await _repository.resourceSettings();
+      if (!mounted) return;
+      setState(() => _settings = settings);
+    } catch (_) {
+      // 读取失败不影响诊断主流程，按钮文案回退为「代理方式」。
+    }
+  }
+
+  /// 该源组当前代理方式对应的显示文案。
+  String _proxyModeLabel(SourceSite site) {
+    final mode = _settings?.sourceProxies[site.groupId]?.mode ?? 'follow';
+    return switch (mode) {
+      'auto' => '自动',
+      'direct' => '直连',
+      'manual' => '手动代理',
+      _ => '跟随全局',
+    };
+  }
+
+  /// 诊断卡片上的代理方式按钮：弹出与「设置-代理」一致的单源代理选择，
+  /// 改完后立即用新连接方式重测该源，方便换连接方式复测。
+  Future<void> _pickProxyMode(SourceSite site) async {
+    if (!widget.store.profile.admin || widget.store.locked) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('仅管理员可修改代理方式')));
+      }
+      return;
+    }
+    ResourceSettings settings;
+    try {
+      settings = await _repository.resourceSettings();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('读取代理设置失败：$error')));
+      }
+      return;
+    }
+    if (!mounted) return;
+
+    const options = <String, String>{
+      'follow': '跟随全局',
+      'auto': '自动',
+      'direct': '直连',
+      'manual': '手动代理',
+      'clear': '清空',
+    };
+    final current = settings.sourceProxies[site.groupId]?.mode ?? 'follow';
+    final choice = await showOptionDialog<String>(
+      context,
+      title: '${site.groupName} · 代理方式',
+      options: options,
+      selected: current,
+    );
+    if (choice == null || !mounted) return;
+
+    var next = settings;
+    if (choice == 'manual') {
+      final initial = settings.sourceProxies[site.groupId]?.url ?? '';
+      final address = await showDialog<String>(
+        context: context,
+        builder: (_) => _ProxyAddressDialog(initial: initial),
+      );
+      if (address == null || !mounted) return;
+      next = settings.withSourceProxy(
+        site.groupId,
+        SourceProxy('manual', address),
+      );
+    } else if (choice == 'clear' || choice == 'follow') {
+      next = settings.withSourceProxy(site.groupId, null);
+    } else {
+      next = settings.withSourceProxy(
+        site.groupId,
+        SourceProxy(choice),
+      );
+    }
+    try {
+      await _repository.saveResourceSettings(next);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('保存代理方式失败：$error')));
+      }
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _settings = next);
+    DiaryService.add(
+      '[诊断] ${site.name} 代理方式改为 ${options[choice]}，用新连接方式重测',
+    );
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已切换到「${options[choice]}」，正在重测该源')),
+    );
+    _recheck(site);
   }
 
   Future<void> _closeAllFailing() async {
@@ -133,6 +269,44 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
       if (mounted) setState(() => _running = false);
       DiaryService.add('[诊断] 主检测结束');
     });
+  }
+
+  /// 快速检测：对已选中的可见源只做「搜索/列表」一步，秒级出结果。
+  /// 若未选中任何源，则快速检测全部可见源。
+  void _quickRun() {
+    if (_running) return;
+    final visible = _visibleSources;
+    if (visible.isEmpty) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('没有可检测的模块')));
+      return;
+    }
+    final selected = visible.where((s) => _selected.contains(s.id)).toList();
+    final targets = selected.isEmpty ? visible : selected;
+    setState(() {
+      _running = true;
+      for (final site in targets) {
+        _results[site.id] = DiagnosisResult(running: true, mode: DiagnosisMode.standard);
+      }
+    });
+    DiaryService.add('[诊断] 开始快速检测，${targets.length} 个片源');
+    final task = _quickDetectLoop(targets);
+    _detectTask = task;
+    task.whenComplete(() {
+      if (mounted) setState(() => _running = false);
+      DiaryService.add('[诊断] 快速检测结束');
+    });
+  }
+
+  Future<void> _quickDetectLoop(List<SourceSite> targets) async {
+    for (final site in targets) {
+      if (!mounted) return;
+      final result = await _diagnostics.quickProbe(site);
+      if (!mounted) return;
+      setState(() => _results[site.id] = result);
+      DiaryService.add('[诊断] 快速检测 ${site.name}：${result.summary}');
+    }
   }
 
   Future<void> _detectLoop(List<SourceSite> targets) async {
@@ -239,7 +413,17 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
             ),
           ],
           const SizedBox(height: 12),
-          for (final site in _sources)
+          if (_visibleSources.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 40),
+              child: Center(
+                child: Text(
+                  '没有匹配的模块',
+                  style: TextStyle(color: colors.onSurfaceVariant),
+                ),
+              ),
+            ),
+          for (final site in _visibleSources)
             _sourceCard(site, _results[site.id] ?? DiagnosisResult(), colors),
           const SizedBox(height: 8),
           Text(
@@ -256,6 +440,10 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
 
   Widget _header(ColorScheme colors) {
     final hasResults = _results.values.any((r) => r.done);
+    final visible = _visibleSources;
+    final selectedVisible = visible
+        .where((s) => _selected.contains(s.id))
+        .length;
     return SettingsCard(
       children: [
         Padding(
@@ -274,6 +462,11 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
                     label: Text(_running ? '检测中…' : '开始检测'),
                   ),
                   OutlinedButton.icon(
+                    onPressed: _running ? null : _quickRun,
+                    icon: const Icon(Icons.bolt_rounded),
+                    label: const Text('快速检测'),
+                  ),
+                  OutlinedButton.icon(
                     onPressed: hasResults ? _copyReport : null,
                     icon: const Icon(Icons.copy_all_outlined),
                     label: Text(_copied ? '已复制' : '复制报告'),
@@ -287,23 +480,44 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
                         foregroundColor: colors.error,
                       ),
                     ),
-                  if (!_running) ...[
+                  if (!_running)
                     TextButton(
-                      onPressed: () => setState(
-                        () => _selected.addAll(_sources.map((s) => s.id)),
-                      ),
-                      child: const Text('全选'),
+                      onPressed: () => setState(() {
+                        if (_allVisibleSelected) {
+                          _selected.removeAll(visible.map((s) => s.id));
+                        } else {
+                          _selected.addAll(visible.map((s) => s.id));
+                        }
+                      }),
+                      child: Text(_allVisibleSelected ? '全不选' : '全选'),
                     ),
-                    TextButton(
-                      onPressed: () => setState(_selected.clear),
-                      child: const Text('全不选'),
-                    ),
-                  ],
                 ],
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _queryController,
+                onChanged: (value) => setState(() => _query = value),
+                decoration: InputDecoration(
+                  hintText: '搜索模块名称或标识',
+                  prefixIcon: const Icon(Icons.search_rounded),
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                  suffixIcon: _query.isEmpty
+                      ? null
+                      : IconButton(
+                          icon: const Icon(Icons.close_rounded),
+                          tooltip: '清空搜索',
+                          onPressed: () {
+                            _queryController.clear();
+                            setState(() => _query = '');
+                          },
+                        ),
+                ),
               ),
               const SizedBox(height: 8),
               Text(
-                '已选 ${_selected.length}/${_sources.length} 个片源 · 点条目可单选/取消',
+                '已选 $selectedVisible/${visible.length} 个片源 · 点条目可单选/取消 · '
+                '快速检测只做搜索一步',
                 style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
               ),
               if (!_running && _failingSources.isNotEmpty)
@@ -417,18 +631,42 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
 
   Widget _sourceToggle(SourceSite site, ColorScheme colors) {
     final on = _sourceOn(site);
+    // 「已开启 · 点此关闭该源」同一行的代理方式按钮：显示当前方式，
+    // 点击可换连接方式并自动重测该源。
+    final proxyButton = TextButton.icon(
+      onPressed: _running ? null : () => _pickProxyMode(site),
+      icon: const Icon(Icons.language_rounded, size: 16),
+      label: Text('代理 · ${_proxyModeLabel(site)}'),
+      style: TextButton.styleFrom(
+        visualDensity: VisualDensity.compact,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        minimumSize: Size.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+    );
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
       child: _canToggle(site)
-          ? SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              dense: true,
-              title: Text(
-                on ? '已开启 · 点此关闭该源' : '已关闭 · 点此重新开启',
-                style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
-              ),
-              value: on,
-              onChanged: (value) => _setSource(site, on: value),
+          ? Row(
+              children: [
+                Expanded(
+                  child: GestureDetector(
+                    onTap: _running ? null : () => _setSource(site, on: !on),
+                    child: Text(
+                      on ? '已开启 · 点此关闭该源' : '已关闭 · 点此重新开启',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
+                proxyButton,
+                Switch(
+                  value: on,
+                  onChanged: _running ? null : (value) => _setSource(site, on: value),
+                ),
+              ],
             )
           : Row(
               children: [
@@ -438,6 +676,8 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
                   '核心内置源，不可关闭',
                   style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
                 ),
+                const Spacer(),
+                proxyButton,
               ],
             ),
     );
@@ -492,4 +732,58 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
       ),
     );
   }
+}
+
+/// 诊断卡片「手动代理」用的地址输入弹窗。
+class _ProxyAddressDialog extends StatefulWidget {
+  const _ProxyAddressDialog({required this.initial});
+  final String initial;
+
+  @override
+  State<_ProxyAddressDialog> createState() => _ProxyAddressDialogState();
+}
+
+class _ProxyAddressDialogState extends State<_ProxyAddressDialog> {
+  late final _address = TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _address.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final address = _address.text.trim();
+    if (address.isNotEmpty) Navigator.pop(context, address);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('代理地址'),
+    content: SizedBox(
+      width: 420,
+      child: TextField(
+        controller: _address,
+        autofocus: true,
+        onSubmitted: (_) => _submit(),
+        decoration: const InputDecoration(
+          hintText: 'http://127.0.0.1:7890',
+          helperText: '支持 HTTP、HTTPS、SOCKS5',
+        ),
+      ),
+    ),
+    actions: [
+      FocusRing(
+        radius: 20,
+        child: TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+      ),
+      FocusRing(
+        radius: 20,
+        child: FilledButton(onPressed: _submit, child: const Text('保存')),
+      ),
+    ],
+  );
 }

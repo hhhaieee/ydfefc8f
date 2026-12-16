@@ -232,6 +232,42 @@ class SourceDiagnostics {
     }
   }
 
+  /// 快速探测：只做「搜索/列表」一步，秒级判断源是否可用。
+  /// 复用标准探测的第一步逻辑（搜索无结果则退化到分类列表），
+  /// 结果与完整探测同构，便于直接复用卡片渲染与报告。
+  Future<DiagnosisResult> quickProbe(SourceSite site) async {
+    final step = await timed('搜索 / 列表', () async {
+      final page = await repository.catalog(
+        site.id,
+        query: 'a',
+        page: 1,
+        force: true,
+      );
+      final first = page.items.isEmpty ? null : page.items.first;
+      if (first == null) {
+        final categories = await repository.categories(site.id);
+        for (final category in categories.take(3)) {
+          final list = await repository.catalog(
+            site.id,
+            category: category.id,
+            page: 1,
+            force: true,
+          );
+          if (list.items.isNotEmpty) {
+            return '${category.name} 返回 ${list.items.length} 条';
+          }
+        }
+        throw DiagnosisFailure('搜索与分类列表均返回 0 条');
+      }
+      return '${page.items.length} 条';
+    });
+    return DiagnosisResult(
+      steps: [step],
+      done: true,
+      mode: DiagnosisMode.standard,
+    );
+  }
+
   /// 搜索：返回首页结果。search 失败时按 standard 约定会终止。
   Future<CatalogPage> _search(SourceSite site) => repository.catalog(
     site.id,

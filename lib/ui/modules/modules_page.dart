@@ -499,6 +499,17 @@ class _ModulesPageState extends State<ModulesPage>
     builder: (_) => _ModuleDialog(module: module, install: false),
   );
 
+  /// 模块卡片「诊断」按钮：读取模块写入账号配置里的抓取诊断并显示。
+  /// 不进登录弹窗、不限管理员；没有诊断数据的模块给出明确提示。
+  Future<void> _diagnose(SourceModule module) => showDialog<void>(
+    context: context,
+    builder: (_) => _DiagnosisDialog(
+      source: module.id,
+      name: module.name,
+      repository: _repository,
+    ),
+  );
+
   Future<void> _menu(SourceModule module, ModuleIndexEntry? update) =>
       showDialog<void>(
         context: context,
@@ -624,6 +635,7 @@ class _ModulesPageState extends State<ModulesPage>
           onDetails: AppScope.of(context).television
               ? () => _menu(module, _updateFor(module, latest[module.id]))
               : () => _details(module),
+          onDiagnose: () => _diagnose(module),
           onUpdate: enabled ? () => _installIndexed(latest[module.id]!) : null,
           onUninstall: enabled ? () => _uninstall(module) : null,
         );
@@ -1466,6 +1478,7 @@ class _InstalledCard extends StatelessWidget {
     required this.onToggle,
     required this.admin,
     required this.onDetails,
+    required this.onDiagnose,
     required this.onUpdate,
     required this.onUninstall,
     this.dragHandle = false,
@@ -1479,6 +1492,7 @@ class _InstalledCard extends StatelessWidget {
   final ValueChanged<bool>? onToggle;
   final bool admin;
   final VoidCallback onDetails;
+  final VoidCallback onDiagnose;
   final VoidCallback? onUpdate;
   final VoidCallback? onUninstall;
   final bool dragHandle;
@@ -1531,6 +1545,16 @@ class _InstalledCard extends StatelessWidget {
       actions: television || batchMode
           ? const []
           : [
+              // 诊断按钮紧贴卸载按钮左边，与卸载按钮同样大小。
+              FocusRing(
+                radius: 20,
+                child: FilledButton.tonalIcon(
+                  style: _cardButton(colors),
+                  onPressed: onDiagnose,
+                  icon: const Icon(Icons.monitor_heart_outlined),
+                  label: const Text('诊断'),
+                ),
+              ),
               if (update != null) ...[
                 FocusRing(
                   radius: 20,
@@ -1661,6 +1685,123 @@ List<(String, String, int)> _moduleFacts(
       2,
     ),
   ];
+}
+
+/// 模块诊断弹窗：读取模块写入账号配置 hint 里的抓取诊断（以【开头的行）。
+/// 任何模块都能打开；没有诊断数据（未登录/未抓取过）时给出明确提示。
+class _DiagnosisDialog extends StatefulWidget {
+  const _DiagnosisDialog({
+    required this.source,
+    required this.name,
+    required this.repository,
+  });
+  final String source;
+  final String name;
+  final AppRepository repository;
+
+  @override
+  State<_DiagnosisDialog> createState() => _DiagnosisDialogState();
+}
+
+class _DiagnosisDialogState extends State<_DiagnosisDialog> {
+  final _lines = <String>[];
+  var _loaded = false;
+  var _loggedIn = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final source = widget.source;
+    try {
+      final account = await widget.repository.sourceAccount(source);
+      if (!mounted) return;
+      _loggedIn = account.loggedIn;
+      _lines.addAll(
+        account.hint
+            .split('\n')
+            .map((line) => line.trim())
+            .where((line) => line.startsWith('【')),
+      );
+    } catch (_) {
+      // 模块不提供账号配置时，下面按「无诊断」展示。
+    }
+    if (mounted) setState(() => _loaded = true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final label = Theme.of(context).textTheme.labelLarge;
+    return AlertDialog(
+      title: Text('${widget.name} · 诊断'),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            child: !_loaded
+                ? const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 24),
+                    child: Center(child: CircularProgressIndicator()),
+                  )
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 8,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            _loggedIn
+                                ? Icons.check_circle_outline
+                                : Icons.info_outline,
+                            size: 16,
+                            color: _loggedIn
+                                ? colors.primary
+                                : colors.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            _loggedIn ? '账号状态：已登录' : '账号状态：未登录',
+                            style: label,
+                          ),
+                        ],
+                      ),
+                      if (_lines.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(
+                            '暂无抓取诊断。登录站源并浏览一次后，诊断信息会出现在这里。',
+                            style: TextStyle(color: colors.onSurfaceVariant),
+                          ),
+                        )
+                      else
+                        for (final line in _lines)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: _FoldedText(line, maxLines: 3),
+                          ),
+                    ],
+                  ),
+          ),
+        ),
+      ),
+      actions: [
+        FocusRing(
+          radius: 20,
+          child: TextButton(
+            autofocus: true,
+            onPressed: () => Navigator.pop(context),
+            child: const Text('关闭'),
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 class _ModuleFact extends StatelessWidget {

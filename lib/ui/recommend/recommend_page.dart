@@ -9,8 +9,10 @@ import '../../local_store.dart';
 import '../../models.dart';
 import '../../source_catalog.dart';
 import '../app_scope.dart';
+import '../modules/modules_page.dart';
 import '../player/playback_handle.dart';
 import '../player/playback_page.dart';
+import '../shell/app_shell.dart';
 import '../widgets/choice_panel.dart';
 
 /// 推荐页是否处于可见 tab。切到首页/找剧/搜索等其它 tab 时应释放播放器，
@@ -578,6 +580,18 @@ class _RecommendPageState extends State<RecommendPage> {
       ],
       selected: _sourceId,
       grid: ChoiceGrid.sources,
+      // 与首页「全部站源」面板一致：管理员可直接进入站源管理，
+      // 省得退出到「我的 › 模块」。播放设置里的「推荐源」按钮同样走本方法。
+      action: widget.store.profile.admin
+          ? (
+              label: tr('管理站源'),
+              icon: Icons.tune_rounded,
+              onPressed: () => openPage<void>(
+                context,
+                (_) => ModulesPage(store: widget.store),
+              ),
+            )
+          : null,
       // 推荐刷剧页常被PlaybackPage全屏覆盖，此时本页 context 是全屏 Scaffold，
       // showAnchoredPanel 锚点 bottom≈屏高会算出面板高度为0（不可见）。大屏统一
       // 从右侧 dialog 弹出，避免锚点失效；手机端仍走底部面板不受影响。
