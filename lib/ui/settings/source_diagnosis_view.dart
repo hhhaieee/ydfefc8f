@@ -11,6 +11,7 @@ import '../../models.dart';
 import '../../resource_settings.dart';
 import '../app_scope.dart';
 import '../widgets/focus_ring.dart';
+import '../widgets/proxy_dialog.dart';
 import 'settings_rows.dart';
 import '../../diagnostics/source_diagnosis.dart';
 
@@ -186,60 +187,73 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
     }
     if (!mounted) return;
 
-    const options = <String, String>{
-      'follow': '跟随全局',
-      'auto': '自动',
-      'direct': '直连',
-      'manual': '手动代理',
-    };
-    final current = settings.sourceProxies[site.groupId]?.mode ?? 'follow';
-    final choice = await showOptionDialog<String>(
-      context,
-      title: '${site.groupName} · 代理方式',
-      options: options,
-      selected: current,
-    );
-    if (choice == null || !mounted) return;
-
-    var next = settings;
-    if (choice == 'manual') {
-      final initial = settings.sourceProxies[site.groupId]?.url ?? '';
-      final address = await showDialog<String>(
-        context: context,
-        builder: (_) => _ProxyAddressDialog(initial: initial),
-      );
-      if (address == null || !mounted) return;
-      next = settings.withSourceProxy(
-        site.groupId,
-        SourceProxy('manual', address),
-      );
-    } else if (choice == 'follow') {
-      next = settings.withSourceProxy(site.groupId, null);
-    } else {
-      next = settings.withSourceProxy(
-        site.groupId,
-        SourceProxy(choice),
-      );
-    }
-    try {
-      await _repository.saveResourceSettings(next);
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('保存代理方式失败：$error')));
+    final proxy = settings.sourceProxies[site.groupId];
+    final currentMode = proxy?.mode ?? 'follow';
+    // 与「设置-代理」单模块卡片完全一致的整合弹窗：顶部选连接方式，仅
+    // 选「手动代理」时展开地址输入 + 全局已存代理 + 打勾 + 行内 ping。
+    // 保存即按新连接方式重测该源。
+    Future<void> persist(ResourceSettings next, String label) async {
+      try {
+        await _repository.saveResourceSettings(next);
+      } catch (error) {
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text('保存代理方式失败：$error')));
+        }
+        return;
       }
-      return;
+      if (!mounted) return;
+      setState(() => _settings = next);
+      DiaryService.add(
+        '[诊断] ${site.name} 代理方式改为 $label，用新连接方式重测',
+      );
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已切换到「$label」，正在重测该源')),
+      );
+      _recheck(site);
     }
-    if (!mounted) return;
-    setState(() => _settings = next);
-    DiaryService.add(
-      '[诊断] ${site.name} 代理方式改为 ${options[choice]}，用新连接方式重测',
+
+    await showDialog<void>(
+      context: context,
+      builder: (_) => ProxyDialog(
+        title: '${site.groupName} · 代理方式',
+        initial: proxy?.url ?? '',
+        sourceProxyMode: currentMode,
+        store: widget.store,
+        sourceProxy: true,
+        savedProxies: widget.store.savedProxies,
+        onModeChanged: (mode) => persist(
+          mode == 'follow'
+              ? settings.withSourceProxy(site.groupId, null)
+              : settings.withSourceProxy(site.groupId, SourceProxy(mode)),
+          proxyModeLabels[mode] ?? mode,
+        ),
+        onSave: (address) async {
+          await widget.store.addSavedProxy(address);
+          await persist(
+            settings.withSourceProxy(
+              site.groupId,
+              SourceProxy('manual', address),
+            ),
+            proxyModeLabels['manual'] ?? '手动代理',
+          );
+          // 单模块地址 ping 写独立状态，不覆盖「我的」页全局代理结果。
+          await widget.store.refreshSourceProxyPing(address);
+        },
+        onEditSaved: (oldAddress, newAddress) async {
+          await widget.store.replaceSavedProxy(oldAddress, newAddress);
+          await persist(
+            settings.withSourceProxy(
+              site.groupId,
+              SourceProxy('manual', newAddress),
+            ),
+            proxyModeLabels['manual'] ?? '手动代理',
+          );
+          await widget.store.refreshSourceProxyPing(newAddress);
+        },
+      ),
     );
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已切换到「${options[choice]}」，正在重测该源')),
-    );
-    _recheck(site);
   }
 
   Future<void> _closeAllFailing() async {
@@ -816,58 +830,4 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
       ),
     );
   }
-}
-
-/// 诊断卡片「手动代理」用的地址输入弹窗。
-class _ProxyAddressDialog extends StatefulWidget {
-  const _ProxyAddressDialog({required this.initial});
-  final String initial;
-
-  @override
-  State<_ProxyAddressDialog> createState() => _ProxyAddressDialogState();
-}
-
-class _ProxyAddressDialogState extends State<_ProxyAddressDialog> {
-  late final _address = TextEditingController(text: widget.initial);
-
-  @override
-  void dispose() {
-    _address.dispose();
-    super.dispose();
-  }
-
-  void _submit() {
-    final address = _address.text.trim();
-    if (address.isNotEmpty) Navigator.pop(context, address);
-  }
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('代理地址'),
-    content: SizedBox(
-      width: 420,
-      child: TextField(
-        controller: _address,
-        autofocus: true,
-        onSubmitted: (_) => _submit(),
-        decoration: const InputDecoration(
-          hintText: 'http://127.0.0.1:7890',
-          helperText: '支持 HTTP、HTTPS、SOCKS5',
-        ),
-      ),
-    ),
-    actions: [
-      FocusRing(
-        radius: 20,
-        child: TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('取消'),
-        ),
-      ),
-      FocusRing(
-        radius: 20,
-        child: FilledButton(onPressed: _submit, child: const Text('保存')),
-      ),
-    ],
-  );
 }
