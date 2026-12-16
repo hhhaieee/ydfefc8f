@@ -836,4 +836,41 @@ void main() {
     await store.setCheckUpdates(false);
     expect(store.files.root.existsSync(), isFalse);
   });
+
+  group('saved proxy editing', () {
+    test('replaceSavedProxy edits in place without adding an entry', () async {
+      final store = await _open();
+      await store.addSavedProxy('http://192.168.3.11:7890');
+      await store.addSavedProxy('http://192.168.3.11:789');
+      await store.addSavedProxy('http://192.168.3.8:1082');
+      // addSavedProxy 每次插到最前，加入后列表: [1082, 789, 7890]。
+      // 就地编辑 789 -> http://192.168.3.11:9999，保持它的位置不变。
+      await store.replaceSavedProxy(
+        'http://192.168.3.11:789',
+        'http://192.168.3.11:9999',
+      );
+      expect(store.savedProxies, [
+        'http://192.168.3.8:1082',
+        'http://192.168.3.11:9999',
+        'http://192.168.3.11:7890',
+      ]);
+    });
+
+    test('replaceSavedProxy de-duplicates when new address already exists', () async {
+      final store = await _open();
+      await store.addSavedProxy('http://a:1');
+      await store.addSavedProxy('http://b:2');
+      // 把 b:2 改成已存在的 a:1，不应出现两条 a:1，也不该多出条目。
+      await store.replaceSavedProxy('http://b:2', 'http://a:1');
+      expect(store.savedProxies, ['http://a:1']);
+    });
+
+    test('replaceSavedProxy is a no-op for unknown or unchanged address', () async {
+      final store = await _open();
+      await store.addSavedProxy('http://a:1');
+      await store.replaceSavedProxy('http://missing:9', 'http://x:9');
+      await store.replaceSavedProxy('http://a:1', 'http://a:1');
+      expect(store.savedProxies, ['http://a:1']);
+    });
+  });
 }

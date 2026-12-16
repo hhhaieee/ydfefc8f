@@ -38,6 +38,14 @@ class _FeedNextWarmer {
 
   Iterable<String> get ids => _cache.keys;
 
+  /// 读取某剧已预热到的真实集数（完整缓存或 B1 元数据缓存），没有则返回 0。
+  /// 用于判断「当前剧是否只有一集」以决定往后多预热几部剧。
+  int episodeCountOf(String id) {
+    final full = _cache[id]?.detail?.episodes.length;
+    if (full != null) return full;
+    return _metaCache[id]?.detail?.episodes.length ?? 0;
+  }
+
   /// B1：只缓存一部剧的详情与季列表，不解析首集 URL、不创建 native 会话。
   /// 与「预开下一集」「长视频预缓冲」两个全局开关完全解耦。
   void warmMeta(Drama drama) {
@@ -236,6 +244,10 @@ int recommendStartIndex(String dramaId, int episodeCount) {
   return 0; // 理论不可达，兜底防越界。
 }
 
+/// 推荐刷剧往后预热的剧数：单集剧没有「下一集」可预开，省下的能力用来
+/// 多预热几部剧（4 部）；其余剧维持 2 部。[episodeCount]<=0（未知）按多集处理。
+int recommendWarmAhead(int episodeCount) => episodeCount == 1 ? 4 : 2;
+
 /// 「推荐」标签页：抖音式全屏短剧刷剧流。
 /// 上滑换下一部剧、下滑回上一部；每部剧懒加载详情并进入完整播放器，
 /// 追剧/选集/全屏/弹幕/详情/设置等能力全部复用现有 [PlaybackPage]。
@@ -264,6 +276,9 @@ class _RecommendPageState extends State<RecommendPage> {
   String? _error;
   int _generation = 0;
   int _current = 0;
+  /// 当前剧的真实集数，由 cell 加载 detail 后回报。<=0 表示未知。
+  /// 只有一集时本剧没有「下一集」可预加载，用于告知预热器往后多预热几部剧。
+  int _currentEpisodes = 0;
   // B1 首次预热的错峰定时器：首屏数据就绪后延迟到首集起播、带宽空闲再预热元数据，
   // 避免与首集 resolve 抢站源请求通道而拖慢起播。换源/刷新/dispose 时取消。
   Timer? _b1Timer;
@@ -406,16 +421,23 @@ class _RecommendPageState extends State<RecommendPage> {
     return true;
   }
 
-  /// 推荐沉浸刷剧：当前剧播放时预热「下一剧」（最多两部），滑到它即可直接命中。
-  /// 只保留当前位置附近的预热项，滑走/换源后释放，避免悬挂 native 播放会话。
+  /// 推荐沉浸刷剧：当前剧播放时预热「下一剧」，滑到它即可直接命中。
+  /// 单集剧没有「下一集」可预开，本剧的预开/预缓冲能力闲着，改用于往后多预热
+  /// 几部（4 部）；多集剧维持原来的 2 部。只保留当前窗口附近的预热项，
+  /// 滑走/换源后释放，避免悬挂 native 播放会话。
   void _warmAhead() {
     if (_items.isEmpty) return;
     final quality = widget.store.playbackPreferences.quality;
+    // 判定当前剧是否只有一集：优先用 cell 回报的真实集数，未回报时用预热缓存兜底。
+    final episodes = _currentEpisodes > 0
+        ? _currentEpisodes
+        : _warmer.episodeCountOf(_items[_current].id);
+    final ahead = recommendWarmAhead(episodes);
     // 保留窗口包含「当前」：onPageChanged 先于 cell 重建触发，刚滑到的这一部
     // 要等 _ensure 取用，不能在这里被当成过期项释放掉。
     final keep = <String>{
       _items[_current].id,
-      for (var delta = 1; delta <= 2; delta++)
+      for (var delta = 1; delta <= ahead; delta++)
         if (_current + delta < _items.length) _items[_current + delta].id,
     };
     for (final id in _warmer.ids.toList()) {
@@ -423,11 +445,20 @@ class _RecommendPageState extends State<RecommendPage> {
     }
     // B1 轻量元数据同样按窗口清理，避免滑远后堆积。
     _warmer.pruneMeta(keep);
-    // 只主动预热「下一部/再下一部」；当前这部由播放器 resolve 或消费已有预热。
-    for (var delta = 1; delta <= 2; delta++) {
+    // 只主动预热「下一部」起的若干部；当前这部由播放器 resolve 或消费已有预热。
+    for (var delta = 1; delta <= ahead; delta++) {
       if (_current + delta >= _items.length) break;
       _warmer.warm(_items[_current + delta], quality: quality);
     }
+  }
+
+  /// cell 加载完当前剧 detail 后回报真实集数。单集剧若换剧瞬间集数未知、
+  /// 按默认 2 部预热过，这里得知是一集后补一次预热窗口。
+  void _onCurrentEpisodes(String dramaId, int episodes) {
+    if (!mounted || dramaId != _items[_current].id) return;
+    final wasSingle = _currentEpisodes == 1;
+    _currentEpisodes = episodes;
+    if (episodes == 1 && !wasSingle) _warmAhead();
   }
 
   /// B1（首屏数据就绪即预热前两剧）是否放行，受「我的-代理 → 推荐预热」
@@ -483,7 +514,10 @@ class _RecommendPageState extends State<RecommendPage> {
     }
   }
 
-  void _resetWarm() => _warmer.clear();
+  void _resetWarm() {
+    _warmer.clear();
+    _currentEpisodes = 0;
+  }
 
   static const _fallbackSite = SourceSite('', '', '');
 
@@ -682,7 +716,11 @@ class _RecommendPageState extends State<RecommendPage> {
 
   void _onPageChanged(int index) {
     if (index == _current) return;
-    setState(() => _current = index);
+    setState(() {
+      _current = index;
+      // 新当前剧的真实集数：预热缓存里若已有则用，否则等 cell 回报。
+      _currentEpisodes = _warmer.episodeCountOf(_items[index].id);
+    });
     // 预开下一剧：随滑动推进预热窗口。
     _warmAhead();
     // 刷到最后几部且还有更多 → 自动加载下一批。
@@ -725,6 +763,7 @@ class _RecommendPageState extends State<RecommendPage> {
                 drama: _items[index],
                 active: _pageActive && index == _current,
                 warmer: _warmer,
+                onEpisodes: (count) => _onCurrentEpisodes(_items[index].id, count),
               ),
             ),
           // 顶部「推荐 上滑换剧」条。
@@ -867,12 +906,15 @@ class _FeedCell extends StatefulWidget {
     required this.drama,
     required this.active,
     required this.warmer,
+    this.onEpisodes,
   });
 
   final LocalStore store;
   final Drama drama;
   final bool active;
   final _FeedNextWarmer warmer;
+  /// 本剧真实集数加载完成后回报给页面，用于单集剧多预热几部剧。
+  final ValueChanged<int>? onEpisodes;
 
   @override
   State<_FeedCell> createState() => _FeedCellState();
@@ -967,6 +1009,8 @@ class _FeedCellState extends State<_FeedCell> {
         releaseSeed();
         return;
       }
+      // 回报真实集数：单集剧据此把预热窗口从 2 部扩到 4 部。
+      widget.onEpisodes?.call(detail.episodes.length);
       // 注入季列表：让推荐流选集面板也能切季。
       final detailWithSeasons = seasons.isEmpty
           ? detail

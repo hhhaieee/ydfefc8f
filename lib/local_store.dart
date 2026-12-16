@@ -696,6 +696,26 @@ class LocalStore extends ChangeNotifier {
     savedProxies.where((item) => item != value).toList(),
   );
 
+  /// 就地编辑一条已存代理地址：把 [oldValue] 替换为 [newValue]，保持它在列表中的位置。
+  ///
+  /// 与 [addSavedProxy] 不同，这里不会新增条目——用于「选中某条已存地址后修改输入框再保存」
+  /// 的场景，语义是编辑该条而非另存一条。若新地址与列表中其他条目重复，先去重再插入，
+  /// 保证列表里始终只有一份 [newValue]。[oldValue] 不在列表中时不改动。
+  Future<void> replaceSavedProxy(String oldValue, String newValue) {
+    final old = oldValue.trim();
+    final next = newValue.trim();
+    if (old.isEmpty || next.isEmpty || old == next) return Future.value();
+    final current = savedProxies;
+    if (!current.contains(old)) return Future.value();
+    final replaced = current.map((item) => item == old ? next : item).toList();
+    // old -> next 后可能与已有条目重复，去重时保留先前出现的位置。
+    final deduped = <String>[];
+    for (final item in replaced) {
+      if (!deduped.contains(item)) deduped.add(item);
+    }
+    return _setting('savedProxies', deduped);
+  }
+
   /// 最近一次代理连通性检测结果（内存态，不持久化）。
   ProxyPingResult? _proxyPingResult;
   ProxyPingResult? get proxyPingResult => _proxyPingResult;

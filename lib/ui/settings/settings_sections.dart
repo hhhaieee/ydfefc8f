@@ -922,33 +922,16 @@ class SettingsSection extends StatelessWidget {
       _Note(tr('站源单独设置后，该站源的请求、播放与下载优先使用这里的方式')),
       SettingsCard(
         children: [
-          for (final MapEntry(key: group, value: name) in groups.entries) ...[
-            ValueTile<String>(
+          // 每个站源只占一行：点进去在弹窗内选连接方式，选「手动代理」才展开地址编辑，
+          // 不再单独多出「{站源} · 代理地址」一行。
+          for (final MapEntry(key: group, value: name) in groups.entries)
+            SettingsTile(
               title: name,
-              options: _sourceProxyModes,
-              value: settings.sourceProxies[group]?.mode ?? 'follow',
-              onChanged: editable
-                  ? (value) => switch (value) {
-                      'manual' => _editSourceProxy(context, settings, group),
-                      'follow' => _saveResource(
-                        context,
-                        settings.withSourceProxy(group, null),
-                      ),
-                      _ => _saveResource(
-                        context,
-                        settings.withSourceProxy(group, SourceProxy(value)),
-                      ),
-                    }
-                  : null,
+              value: _sourceProxyModes[settings.sourceProxies[group]?.mode ??
+                  'follow'],
+              enabled: editable,
+              onTap: () => _editSourceProxy(context, settings, group, name),
             ),
-            if (settings.sourceProxies[group]?.mode == 'manual')
-              SettingsTile(
-                title: tr('{0} · 代理地址', [name]),
-                value: tr('已设置'),
-                enabled: editable,
-                onTap: () => _editSourceProxy(context, settings, group),
-              ),
-          ],
         ],
       ),
     ];
@@ -958,17 +941,27 @@ class SettingsSection extends StatelessWidget {
     BuildContext context,
     ResourceSettings settings,
     String group,
+    String name,
   ) async {
-    final current = settings.sourceProxies[group]?.url ?? '';
-    // 与全局代理地址弹窗一致：打开即对当前单模块代理 ping；可选全局已存地址；
-    // 保存成功留在弹窗看速度；新地址也存入全局已存列表。
+    final proxy = settings.sourceProxies[group];
+    final current = proxy?.url ?? '';
+    // 整合弹窗：顶部选连接方式，仅「手动代理」展开地址区；与全局弹窗共用 _ProxyDialog。
+    // 打开即对当前单模块代理 ping；可选全局已存地址；保存成功留在弹窗看速度。
     await showDialog<void>(
       context: context,
       builder: (_) => _ProxyDialog(
         initial: current,
+        title: name,
+        sourceProxyMode: proxy?.mode ?? 'follow',
         store: store,
         sourceProxy: true,
         savedProxies: store.savedProxies,
+        onModeChanged: (mode) => _saveResource(
+          context,
+          mode == 'follow'
+              ? settings.withSourceProxy(group, null)
+              : settings.withSourceProxy(group, SourceProxy(mode)),
+        ),
         onDeleteSaved: (address) =>
             _showSavedProxyInfo(context, settings, address, true),
         onSave: (address) async {
@@ -981,6 +974,17 @@ class SettingsSection extends StatelessWidget {
           if (!context.mounted) return;
           // 单模块地址 ping 写入独立状态，不覆盖「我的」开关显示的全局结果。
           await store.refreshSourceProxyPing(address);
+        },
+        onEditSaved: (oldAddress, newAddress) async {
+          // 编辑已存地址：就地替换该条（不新增），再保存为模块代理并检测。
+          await store.replaceSavedProxy(oldAddress, newAddress);
+          if (!context.mounted) return;
+          await _saveResource(
+            context,
+            settings.withSourceProxy(group, SourceProxy('manual', newAddress)),
+          );
+          if (!context.mounted) return;
+          await store.refreshSourceProxyPing(newAddress);
         },
       ),
     );
@@ -1004,6 +1008,12 @@ class SettingsSection extends StatelessWidget {
           await store.addSavedProxy(address);
           if (!context.mounted) return;
           await _selectSavedProxy(context, settings, address);
+        },
+        onEditSaved: (oldAddress, newAddress) async {
+          // 编辑已存地址：就地替换该条（不新增），再选中并检测新地址。
+          await store.replaceSavedProxy(oldAddress, newAddress);
+          if (!context.mounted) return;
+          await _selectSavedProxy(context, settings, newAddress);
         },
       ),
     );
@@ -1244,9 +1254,13 @@ class _ProxyDialog extends StatefulWidget {
     required this.initial,
     this.store,
     this.onSave,
+    this.onEditSaved,
     this.onDeleteSaved,
     this.savedProxies = const [],
     this.sourceProxy = false,
+    this.title,
+    this.sourceProxyMode,
+    this.onModeChanged,
   });
   final String initial;
 
@@ -1256,6 +1270,10 @@ class _ProxyDialog extends StatefulWidget {
   /// 传入后，点「保存」校验合规即执行保存 + ping，但弹窗不关闭，便于当场看新地址速度。
   /// 不传则保持原行为：保存即关闭弹窗并返回地址（添加代理 / 单站源代理两处）。
   final Future<void> Function(String address)? onSave;
+
+  /// 编辑「已存代理」某一条时传入（原地址 + 新地址）。用于选中已存地址后改写再保存的场景：
+  /// 就地替换该条而不是新增一条。未传或不是编辑态时回退到 [onSave]。
+  final Future<void> Function(String oldAddress, String newAddress)? onEditSaved;
 
   /// 可复用的已存代理地址；点选后填入输入框（供单模块代理弹窗复用全局已存地址）。
   final List<String> savedProxies;
@@ -1267,6 +1285,18 @@ class _ProxyDialog extends StatefulWidget {
   /// 读写 sourceProxyPingResult，不覆盖「我的」开关显示的全局代理 ping 结果。
   final bool sourceProxy;
 
+  /// 弹窗标题。不传则用「代理地址」。
+  final String? title;
+
+  /// 传入后弹窗顶部显示「连接方式」选择（跟随全局/直连/自动/手动代理），
+  /// 且仅在选择「手动代理」时才显示地址输入与已存代理区。
+  /// 不传则保持纯地址弹窗（全局代理入口）。
+  final String? sourceProxyMode;
+
+  /// 单模块连接方式切换回调。选择非手动模式时保存对应模式，选择手动代理时
+  /// 仅切换 UI 展开地址区（真正写入地址仍由 onSave / onEditSaved 负责）。
+  final Future<void> Function(String mode)? onModeChanged;
+
   @override
   State<_ProxyDialog> createState() => _ProxyDialogState();
 }
@@ -1275,14 +1305,27 @@ class _ProxyDialogState extends State<_ProxyDialog> {
   late final _address = TextEditingController(text: widget.initial);
   String? _error;
   String _activeAddress = '';
+  /// 当前输入框绑定的是哪条已存地址（点选已存地址时设置；点「+添加代理」时清空）。
+  /// 非空表示「编辑该条」，保存时走 onEditSaved 就地替换，而不是新增一条。
+  String? _editingSaved;
   bool _saving = false;
+  /// 单模块整合弹窗当前选择的连接方式；非单模块弹窗固定为 manual（地址区始终显示）。
+  late String _mode;
 
   @override
   void initState() {
     super.initState();
+    _mode = widget.sourceProxyMode ?? 'manual';
     // 打开代理地址弹窗：仅对当前正在使用的代理地址 ping 一次（不是输入框里的新值）。
     _activeAddress = widget.initial;
     final store = widget.store;
+    // 若当前地址本就是某条已存地址，打开即视为编辑该条：直接改输入框再保存
+    // 应就地替换该条，而不是新增一条。点「+添加代理」会解除此绑定。
+    if (widget.initial.isNotEmpty &&
+        (store != null ? store.savedProxies : widget.savedProxies)
+            .contains(widget.initial)) {
+      _editingSaved = widget.initial;
+    }
     if (store != null && _activeAddress.isNotEmpty) {
       // 单模块代理 ping 单模块地址并写入独立状态；全局代理写全局状态。
       unawaited(widget.sourceProxy
@@ -1372,6 +1415,8 @@ class _ProxyDialogState extends State<_ProxyDialog> {
           onTap: () {
             _address.clear();
             _error = null;
+            // 明确新增：解除与任何已存地址的绑定，保存时走 onSave 新增一条。
+            _editingSaved = null;
             _onChanged('');
           },
         ),
@@ -1426,8 +1471,11 @@ class _ProxyDialogState extends State<_ProxyDialog> {
       onTap: () {
         _address.text = address;
         _error = null;
+        // 绑定这条已存地址：之后修改输入框再保存 = 编辑该条，而不是新增一条。
+        _editingSaved = address;
         _onChanged(address);
         // 全局代理弹窗：点选即保存并检测（与外放列表行为一致）。
+        // 此刻输入框值等于原地址，_submit 里新旧相同，不会触发替换。
         // 单模块弹窗：仅填入输入框，由用户点「保存」确认。
         if (widget.onSave != null && !widget.sourceProxy) {
           unawaited(_submit());
@@ -1464,67 +1512,132 @@ class _ProxyDialogState extends State<_ProxyDialog> {
     // 代理地址弹窗：保存成功后留在弹窗，把状态行切换到新地址，直接显示 ping 速度。
     if (_saving) return;
     setState(() => _saving = true);
-    await onSave(address);
+    final editing = _editingSaved;
+    // 选中已存地址后改写再保存：就地替换该条（old->new），而不是新增一条。
+    // 新旧相同（点选即保存那次）时不触发替换，仅走正常保存。
+    final onEditSaved = widget.onEditSaved;
+    if (editing != null && editing != address && onEditSaved != null) {
+      await onEditSaved(editing, address);
+    } else {
+      await onSave(address);
+    }
     if (!mounted) return;
     setState(() {
       _activeAddress = address;
+      // 编辑后输入框绑定的就是新地址；下次再改保存仍是编辑这条。
+      if (editing != null) _editingSaved = address;
       _saving = false;
     });
   }
 
+  /// 单模块整合弹窗顶部的「连接方式」选择。选手动代理只展开地址区（等保存地址），
+  /// 选其余模式则即时保存并关闭弹窗（没有地址可填）。
+  Future<void> _selectMode(String value) async {
+    if (value == _mode) return;
+    if (value == 'manual') {
+      setState(() => _mode = value);
+      return;
+    }
+    final onModeChanged = widget.onModeChanged;
+    if (onModeChanged != null) await onModeChanged(value);
+    if (!mounted) return;
+    if (Navigator.canPop(context)) Navigator.pop(context);
+  }
+
+  Widget _modeSelector(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          tr('连接方式'),
+          style: TextStyle(color: colors.onSurfaceVariant, fontSize: 13),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            for (final entry in _sourceProxyModes.entries)
+              ChoiceChip(
+                label: Text(entry.value),
+                selected: _mode == entry.key,
+                showCheckmark: false,
+                visualDensity: VisualDensity.compact,
+                onSelected: (_) => unawaited(_selectMode(entry.key)),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text(tr('代理地址')),
-    content: SizedBox(
-      width: 420,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          FormTextField(
-            controller: _address,
-            autofocus: true,
-            url: true,
-            onChanged: _onChanged,
-            onSubmitted: (_) {
-              if (_isValidInput) unawaited(_submit());
-            },
-            decoration: InputDecoration(
-              hintText: 'http://127.0.0.1:7890',
-              helperText: tr('支持 HTTP、HTTPS、SOCKS5'),
-              errorText: _error,
+  Widget build(BuildContext context) {
+    // 单模块整合弹窗：顶部显示连接方式；只有「手动代理」才显示地址编辑区。
+    // 全局代理弹窗未传 sourceProxyMode，_mode 固定 manual，地址区始终显示。
+    final integrated = widget.sourceProxyMode != null;
+    final showAddress = _mode == 'manual';
+    return AlertDialog(
+      title: Text(widget.title ?? tr('代理地址')),
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (integrated) ...[
+              _modeSelector(context),
+              if (showAddress) const SizedBox(height: 16),
+            ],
+            if (showAddress) ...[
+              FormTextField(
+                controller: _address,
+                autofocus: !integrated,
+                url: true,
+                onChanged: _onChanged,
+                onSubmitted: (_) {
+                  if (_isValidInput) unawaited(_submit());
+                },
+                decoration: InputDecoration(
+                  hintText: 'http://127.0.0.1:7890',
+                  helperText: tr('支持 HTTP、HTTPS、SOCKS5'),
+                  errorText: _error,
+                ),
+              ),
+              // 已存代理与「添加代理」统一收进本弹窗：+添加代理清空输入框准备新增，
+              // 点选已存地址即填入并选用、检测；详情按钮进入删除确认。
+              _savedProxiesSection(context),
+              if (widget.store != null) ...[
+                const SizedBox(height: 12),
+                _pingStatus(context, widget.store!),
+              ],
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        FocusRing(
+          radius: 20,
+          child: TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(tr('取消')),
+          ),
+        ),
+        if (showAddress)
+          FocusRing(
+            radius: 20,
+            child: FilledButton(
+              // 地址不合规或保存中时按钮置灰，无法保存。
+              onPressed: (_isValidInput && !_saving)
+                  ? () => unawaited(_submit())
+                  : null,
+              child: Text(_saving ? tr('检测中…') : tr('保存')),
             ),
           ),
-          // 已存代理与「添加代理」统一收进本弹窗：+添加代理清空输入框准备新增，
-          // 点选已存地址即填入并选用、检测；详情按钮进入删除确认。
-          _savedProxiesSection(context),
-          if (widget.store != null) ...[
-            const SizedBox(height: 12),
-            _pingStatus(context, widget.store!),
-          ],
-        ],
-      ),
-    ),
-    actions: [
-      FocusRing(
-        radius: 20,
-        child: TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text(tr('取消')),
-        ),
-      ),
-      FocusRing(
-        radius: 20,
-        child: FilledButton(
-          // 地址不合规或保存中时按钮置灰，无法保存。
-          onPressed: (_isValidInput && !_saving)
-              ? () => unawaited(_submit())
-              : null,
-          child: Text(_saving ? tr('检测中…') : tr('保存')),
-        ),
-      ),
-    ],
-  );
+      ],
+    );
+  }
 }
 
 class _PingTargetDialog extends StatefulWidget {
