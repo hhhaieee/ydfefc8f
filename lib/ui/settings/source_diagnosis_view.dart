@@ -37,7 +37,7 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
   final Set<String> _hiddenButShown = {};
   bool _running = false;
   bool _copied = false;
-  /// 主检测循环（串行）。验证后重测会等它跑完再执行，避免并发卡死。
+  /// 完整检测循环（串行）。验证后重测会等它跑完再执行，避免并发卡死。
   Future<void>? _detectTask;
   late SourceDiagnostics _diagnostics;
   /// 代理设置缓存，仅用于在诊断卡片上显示各源当前代理方式。
@@ -92,9 +92,13 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
     return visible.isNotEmpty && visible.every((s) => _selected.contains(s.id));
   }
 
+  /// 异常源只统计「不可用」（核心步骤失败）。「部分可用」仍可正常播放，
+  /// 不进入批量关闭列表，避免误关还能用的源。
   List<SourceSite> get _failingSources => _sources.where((site) {
     final result = _results[site.id];
-    return result != null && result.done && !result.allOK;
+    return result != null &&
+        result.done &&
+        result.health == DiagnosisHealth.unavailable;
   }).toList();
 
   @override
@@ -262,17 +266,17 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
       return;
     }
     setState(() => _running = true);
-    DiaryService.add('[诊断] 开始主检测，${targets.length} 个片源');
+    DiaryService.add('[诊断] 开始完整检测，${targets.length} 个片源');
     final task = _detectLoop(targets);
     _detectTask = task;
     task.whenComplete(() {
       if (mounted) setState(() => _running = false);
-      DiaryService.add('[诊断] 主检测结束');
+      DiaryService.add('[诊断] 完整检测结束');
     });
   }
 
-  /// 快速检测：对已选中的可见源只做「搜索/列表」一步，秒级出结果。
-  /// 若未选中任何源，则快速检测全部可见源。
+  /// 开始检测：对已选中的可见源只做「搜索/列表」一步，秒级出结果。
+  /// 若未选中任何源，则开始检测全部可见源。
   void _quickRun() {
     if (_running) return;
     final visible = _visibleSources;
@@ -290,16 +294,16 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
         _results[site.id] = DiagnosisResult(running: true, mode: DiagnosisMode.standard);
       }
     });
-    DiaryService.add('[诊断] 开始快速检测，${targets.length} 个片源');
+    DiaryService.add('[诊断] 启动开始检测，${targets.length} 个片源');
     final task = _quickDetectLoop(targets);
     _detectTask = task;
     task.whenComplete(() {
       if (mounted) setState(() => _running = false);
-      DiaryService.add('[诊断] 快速检测结束');
+      DiaryService.add('[诊断] 开始检测结束');
     });
   }
 
-  /// 快速检测：所有源并发执行，每个源内部有 6 秒短超时。
+  /// 开始检测：所有源并发执行，每个源内部有 6 秒短超时。
   /// 这样无网络/卡死的源不会排队拖慢整批——总耗时约等于最慢单源（≤6 秒）。
   Future<void> _quickDetectLoop(List<SourceSite> targets) async {
     await Future.wait(
@@ -307,7 +311,7 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
         final result = await _diagnostics.quickProbe(site);
         if (!mounted) return;
         setState(() => _results[site.id] = result);
-        DiaryService.add('[诊断] 快速检测 ${site.name}：${result.summary}');
+        DiaryService.add('[诊断] 开始检测 ${site.name}：${result.summary}');
       }),
     );
   }
@@ -379,11 +383,15 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
     }
   }
 
-  // 灰=未检测，主题色=检测中，绿=全通过，橙=有失败。
+  // 灰=未检测，主题色=检测中，绿=全通过，橙=部分可用，红=不可用。
   Color _dotColor(DiagnosisResult result, ColorScheme colors) {
     if (result.running) return colors.primary;
-    if (!result.done) return colors.outline;
-    return result.allOK ? Colors.green : Colors.orange;
+    return switch (result.health) {
+      DiagnosisHealth.healthy => Colors.green,
+      DiagnosisHealth.partial => Colors.orange,
+      DiagnosisHealth.unavailable => colors.error,
+      DiagnosisHealth.unknown => colors.outline,
+    };
   }
 
   @override
@@ -409,7 +417,7 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
                 ),
                 const SizedBox(width: 10),
                 Text(
-                  '正在逐个检测，每个源大约需要几秒…',
+                  '正在检测，开始检测约 6 秒、完整检测逐项需要更久…',
                   style: TextStyle(color: colors.onSurfaceVariant),
                 ),
               ],
@@ -460,14 +468,14 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   FilledButton.icon(
-                    onPressed: _running ? null : _run,
-                    icon: const Icon(Icons.play_arrow_rounded),
+                    onPressed: _running ? null : _quickRun,
+                    icon: const Icon(Icons.bolt_rounded),
                     label: Text(_running ? '检测中…' : '开始检测'),
                   ),
                   OutlinedButton.icon(
-                    onPressed: _running ? null : _quickRun,
-                    icon: const Icon(Icons.bolt_rounded),
-                    label: const Text('快速检测'),
+                    onPressed: _running ? null : _run,
+                    icon: const Icon(Icons.fact_check_rounded),
+                    label: const Text('完整检测'),
                   ),
                   OutlinedButton.icon(
                     onPressed: hasResults ? _copyReport : null,
@@ -520,7 +528,7 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
               const SizedBox(height: 8),
               Text(
                 '已选 $selectedVisible/${visible.length} 个片源 · 点条目可单选/取消 · '
-                '快速检测只做搜索一步',
+                '「开始检测」约 6 秒看能否取到列表，「完整检测」逐项定位问题',
                 style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
               ),
               if (!_running && _failingSources.isNotEmpty)
@@ -541,7 +549,7 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
 
   Widget _sourceCard(SourceSite site, DiagnosisResult result, ColorScheme colors) {
     final isOn = _selected.contains(site.id);
-    final failing = result.done && !result.allOK;
+    final failing = result.health == DiagnosisHealth.unavailable;
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: SettingsCard(
@@ -580,9 +588,12 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
                       result.summary,
                       style: TextStyle(
                         fontSize: 12,
-                        color: result.done
-                            ? (result.allOK ? Colors.green : Colors.orange)
-                            : colors.onSurfaceVariant,
+                        color: switch (result.health) {
+                          DiagnosisHealth.healthy => Colors.green,
+                          DiagnosisHealth.partial => Colors.orange,
+                          DiagnosisHealth.unavailable => colors.error,
+                          DiagnosisHealth.unknown => colors.onSurfaceVariant,
+                        },
                       ),
                     ),
                     if (!_running)
@@ -706,7 +717,7 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
                   children: [
                     Expanded(
                       child: Text(
-                        step.name,
+                        step.essential ? step.name : '${step.name}（参考）',
                         style: const TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
@@ -728,6 +739,17 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
                   step.info,
                   style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
                 ),
+                if (!step.ok && step.kind != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(
+                      '→ ${step.kind!.advice}',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: colors.primary,
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),

@@ -17,7 +17,29 @@ extension DiagnosisErrorKindLabel on DiagnosisErrorKind {
     DiagnosisErrorKind.parameter => '参数错误',
     DiagnosisErrorKind.unsupported => '暂不支持',
   };
+
+  /// 给用户的下一步操作建议，让「详细检测」不止于打勾，而是能指导修复。
+  String get advice => switch (this) {
+    DiagnosisErrorKind.upstream => '稍后重试，或在该源卡片切换代理方式',
+    DiagnosisErrorKind.parameter => '模块参数可能已失效，尝试更新该站源模块',
+    DiagnosisErrorKind.unsupported => '该源暂未适配此能力，可忽略此项',
+  };
 }
+
+/// 检测结论三态：全部通过 / 部分可用 / 不可用（另含未检测）。
+enum DiagnosisHealth { healthy, partial, unavailable, unknown }
+
+extension DiagnosisHealthLabel on DiagnosisHealth {
+  String get label => switch (this) {
+    DiagnosisHealth.healthy => '全部通过',
+    DiagnosisHealth.partial => '部分可用',
+    DiagnosisHealth.unavailable => '不可用',
+    DiagnosisHealth.unknown => '未检测',
+  };
+}
+
+/// 检测来源：快速检测（秒级，仅列表/搜索一步）/ 完整检测（逐项深入）。
+enum DiagnosisSource { quick, full }
 
 /// 诊断过程中抛出的、带分类与可选验证链接的错误。
 class DiagnosisFailure implements Exception {
@@ -53,6 +75,7 @@ class DiagnosisStep {
     required this.info,
     this.kind,
     this.verifyUrl,
+    this.essential = true,
   });
   final String name;
   final bool ok;
@@ -60,6 +83,10 @@ class DiagnosisStep {
   final String info;
   final DiagnosisErrorKind? kind;
   final String? verifyUrl;
+
+  /// 核心步骤失败即判定该源不可用；参考步骤（如榜单、分页、流参数）失败
+  /// 只降级为「部分可用」，避免把还能正常播放的源误判为坏源。
+  final bool essential;
 
   String get glyph => ok ? '✓' : '✗';
 }
@@ -71,22 +98,38 @@ class DiagnosisResult {
     this.running = false,
     this.done = false,
     this.mode = DiagnosisMode.standard,
+    this.source = DiagnosisSource.full,
   });
   final List<DiagnosisStep> steps;
   final bool running;
   final bool done;
   final DiagnosisMode mode;
+  final DiagnosisSource source;
 
   bool get allOK => done && steps.isNotEmpty && steps.every((s) => s.ok);
   int get totalMs => steps.fold(0, (sum, s) => sum + s.ms);
   int get passed => steps.where((s) => s.ok).length;
 
+  /// 三态结论：核心步骤全过=healthy；仅参考步骤失败=partial；
+  /// 任一核心步骤失败=unavailable。快速检测结果恒为单步核心，语义不变。
+  DiagnosisHealth get health {
+    if (running || !done || steps.isEmpty) return DiagnosisHealth.unknown;
+    if (steps.any((s) => s.essential && !s.ok)) {
+      return DiagnosisHealth.unavailable;
+    }
+    if (steps.any((s) => !s.ok)) return DiagnosisHealth.partial;
+    return DiagnosisHealth.healthy;
+  }
+
   String get summary {
     if (running) return '检测中…';
     if (!done) return '未检测';
-    return allOK
-        ? '全部通过 · ${totalMs}ms'
-        : '$passed/${steps.length} 通过';
+    return switch (health) {
+      DiagnosisHealth.healthy => '全部通过 · ${totalMs}ms',
+      DiagnosisHealth.partial => '部分可用 · $passed/${steps.length} 通过',
+      DiagnosisHealth.unavailable => '不可用 · ${steps.length - passed} 项核心失败',
+      DiagnosisHealth.unknown => '未检测',
+    };
   }
 
   String? get verifyUrl {
@@ -195,6 +238,7 @@ class SourceDiagnostics {
     String name,
     Future<String> Function() operation, {
     Duration? timeout,
+    bool essential = true,
   }) async {
     final sw = Stopwatch()..start();
     try {
@@ -207,6 +251,7 @@ class SourceDiagnostics {
         ok: true,
         ms: sw.elapsedMilliseconds,
         info: info,
+        essential: essential,
       );
     } catch (error) {
       sw.stop();
@@ -222,6 +267,7 @@ class SourceDiagnostics {
         info: '${failure.kind.label}：${failure.message}',
         kind: failure.kind,
         verifyUrl: failure.verifyUrl,
+        essential: essential,
       );
     }
   }
@@ -242,49 +288,79 @@ class SourceDiagnostics {
   /// 快速检测单源超时：无网络/卡死的源在此时间内失败，避免拖慢整批。
   static const Duration quickTimeout = Duration(seconds: 6);
 
-  /// 快速探测：只做「搜索/列表」一步，秒级判断源是否可用。
-  /// 复用标准探测的第一步逻辑（搜索无结果则退化到分类列表），
-  /// 结果与完整探测同构，便于直接复用卡片渲染与报告。
-  Future<DiagnosisResult> quickProbe(SourceSite site) async {
-    final step = await timed('搜索 / 列表', () async {
+  /// 统一取剧入口：先试最稳的「分类首页」（前 3 个分类），任一有数据即用；
+  /// 全部为空再退到「通用词搜索」。两个入口都不依赖冷门关键词命中，
+  /// 避免旧版用 'a' 当搜索词导致大量好源被误判。快速检测与标准检测共用此入口。
+  Future<({CatalogPage page, String source})> _pickProbePage(
+    SourceSite site, {
+    String query = '短剧',
+  }) async {
+    final errors = <String>[];
+
+    // 入口一（主）：分类首页。列表页通常公开且稳定，不依赖关键词。
+    try {
+      final categories = await repository.categories(site.id);
+      for (final category in categories.take(3)) {
+        final page = await repository.catalog(
+          site.id,
+          category: category.id,
+          page: 1,
+          force: true,
+        );
+        if (page.items.isNotEmpty) {
+          return (page: page, source: '分类「${category.name}」${page.items.length} 条');
+        }
+      }
+      errors.add('分类列表 0 条');
+    } catch (error) {
+      errors.add('分类：${normalize(error).message}');
+    }
+
+    // 入口二（兜底）：通用中文词搜索，覆盖分类入口缺失/受限的源。
+    try {
       final page = await repository.catalog(
         site.id,
-        query: 'a',
+        query: query,
         page: 1,
         force: true,
       );
-      final first = page.items.isEmpty ? null : page.items.first;
-      if (first == null) {
-        final categories = await repository.categories(site.id);
-        for (final category in categories.take(3)) {
-          final list = await repository.catalog(
-            site.id,
-            category: category.id,
-            page: 1,
-            force: true,
-          );
-          if (list.items.isNotEmpty) {
-            return '${category.name} 返回 ${list.items.length} 条';
-          }
-        }
-        throw DiagnosisFailure('搜索与分类列表均返回 0 条');
+      if (page.items.isNotEmpty) {
+        return (page: page, source: '搜索 ${page.items.length} 条');
       }
-      return '${page.items.length} 条';
+      errors.add('搜索 0 条');
+    } catch (error) {
+      errors.add('搜索：${normalize(error).message}');
+    }
+
+    throw DiagnosisFailure(errors.join('；'));
+  }
+
+  /// 快速探测：判断源能否取到列表数据，秒级出结果。
+  Future<DiagnosisResult> quickProbe(SourceSite site) async {
+    final step = await timed('列表 / 搜索', () async {
+      final picked = await _pickProbePage(site);
+      return picked.source;
     }, timeout: quickTimeout);
     return DiagnosisResult(
       steps: [step],
       done: true,
       mode: DiagnosisMode.standard,
+      source: DiagnosisSource.quick,
     );
   }
 
-  /// 搜索：返回首页结果。search 失败时按 standard 约定会终止。
-  Future<CatalogPage> _search(SourceSite site) => repository.catalog(
-    site.id,
-    query: '爱情',
-    page: 1,
-    force: true,
-  );
+  /// 搜索：返回首页结果；搜索 0 条时兜底到分类首页，避免好源被误判。
+  /// search 失败时按 standard 约定会终止。
+  Future<CatalogPage> _search(SourceSite site) async {
+    final page = await repository.catalog(
+      site.id,
+      query: '爱情',
+      page: 1,
+      force: true,
+    );
+    if (page.items.isNotEmpty) return page;
+    return (await _pickProbePage(site)).page;
+  }
 
   /// 详情 + 取首集，返回 null 时调用方提前结束。
   Future<DramaDetail?> _detail(Drama first) async {
@@ -312,7 +388,7 @@ class SourceDiagnostics {
               : true;
           if (registered) DeviceClock.mark(site.id);
           return DeviceClock.describe(site.id, registered);
-        }),
+        }, essential: false),
       );
     }
 
@@ -342,7 +418,7 @@ class SourceDiagnostics {
           );
           return '第 2 页 ${next.items.length} 条'
               + (next.hasMore ? ' · 仍有更多' : '');
-        }),
+        }, essential: false),
       );
     }
 
@@ -387,7 +463,7 @@ class SourceDiagnostics {
         parts.add('线路 ${plan!.routeIndex + 1}/${plan!.routeCount}');
         if (DeviceClock.stale(site.id)) parts.add('⚠️ 会话可能过期');
         return parts.join(' · ');
-      }),
+      }, essential: false),
     );
 
     steps.add(
@@ -403,7 +479,7 @@ class SourceDiagnostics {
         if (own.isEmpty) throw DiagnosisFailure('该源没有可用榜单');
         final ranking = await repository.rankings(own.first);
         return '${own.first.name} ${ranking.items.length} 条';
-      }),
+      }, essential: false),
     );
 
     return DiagnosisResult(steps: steps, done: true, mode: mode);
@@ -415,31 +491,11 @@ class SourceDiagnostics {
     Drama? first;
     steps.add(
       await timed('搜索 / 列表', () async {
-        final page = await repository.catalog(
-          site.id,
-          query: 'a',
-          page: 1,
-          force: true,
-        );
-        first = page.items.isEmpty ? null : page.items.first;
-        if (first == null) {
-          // 搜索无结果时退化为分类列表，尽量拿到一个可探测的剧。
-          final categories = await repository.categories(site.id);
-          for (final category in categories.take(3)) {
-            final list = await repository.catalog(
-              site.id,
-              category: category.id,
-              page: 1,
-              force: true,
-            );
-            if (list.items.isNotEmpty) {
-              first = list.items.first;
-              return '${category.name} 返回 ${list.items.length} 条';
-            }
-          }
-          throw DiagnosisFailure('搜索与分类列表均返回 0 条');
-        }
-        return '${page.items.length} 条';
+        // 与快速检测共用同一取剧入口：分类首页优先 + 通用词兜底，
+        // 不再用 'a' 当搜索词（会误判大量好源为 0 条）。
+        final picked = await _pickProbePage(site);
+        first = picked.page.items.first;
+        return picked.source;
       }),
     );
     if (first == null) {
@@ -577,11 +633,19 @@ class SourceDiagnostics {
     for (final entry in entries) {
       final result = entry.value;
       if (!result.done) continue;
-      lines.add('【${entry.key.name}】${result.summary}');
+      final origin = result.source == DiagnosisSource.quick ? '开始' : '完整';
+      lines.add('【${entry.key.name}】${origin}检测 · ${result.health.label} · ${result.summary}');
       for (final step in result.steps) {
+        final role = step.essential ? '' : '（参考）';
         lines.add(
-          '  ${step.glyph} ${step.name} ${step.ms}ms · ${step.info}',
+          '  ${step.glyph} ${step.name}$role ${step.ms}ms · ${step.info}',
         );
+        if (!step.ok && step.kind != null) {
+          lines.add('      → ${step.kind!.advice}');
+        }
+        if (!step.ok && step.verifyUrl != null) {
+          lines.add('      → 验证链接：${step.verifyUrl}');
+        }
       }
       lines.add('');
     }

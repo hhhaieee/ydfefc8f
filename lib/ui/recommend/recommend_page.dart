@@ -20,11 +20,13 @@ import '../widgets/choice_panel.dart';
 final ValueNotifier<bool> recommendActive = ValueNotifier<bool>(true);
 
 /// 推荐沉浸刷剧的预热缓存，分两层：
-/// - 完整预热 [_cache]：详情/季列表/首集播放计划，由「预开下一剧」在开始刷剧后驱动；
-/// - 轻量元数据 [_metaCache]：仅详情/季列表，由 B1（推荐预热）在首屏就绪时驱动。
-///   B1 完全独立——不 preload、不创建 native 会话、不读 prebufferSize，
-///   因此即使「预开下一集」「长视频预缓冲」都关闭，B1 开启仍会提前备好前几部。
-/// 只在本文件（推荐流）内使用，常规点播不受影响。
+/// - 完整预热 [_cache]：详情/季列表/首集播放计划，由「预开下一剧」在开始刷剧后驱动，
+///   也由 B1「深」档在首屏就绪时提前驱动（含 preload）；
+/// - 轻量元数据 [_metaCache]：仅详情/季列表，由 B1「浅/中」档在首屏就绪时驱动；
+///   「中」档还会把 resolve 出的首集播放计划写入 [_cache]（不拉流）。
+/// B1 强度（浅/中/深）只决定预热到哪一步，且仅在本文件（推荐流）内使用，
+/// 与「预开下一集」「长视频预缓冲」两个全局开关完全解耦——改强度不会动那两个开关，
+/// 即使它们都关闭，B1 仍按所选强度提前备好前几部。常规点播不受影响。
 class _FeedNextWarmer {
   _FeedNextWarmer(this._repo);
 
@@ -108,6 +110,50 @@ class _FeedNextWarmer {
         entry.plan = plan;
       } catch (_) {
         // 预热失败不影响正常播放：滑到该剧时 _ensure 会走常规加载。
+      }
+    }());
+  }
+
+  /// B1 中档：复用 B1 元数据 + 首集播放计划（resolve，不 preload、不拉流）。
+  /// 命中后 take 能把 plan 交给 _ensure 当 seedPlan，省掉一次 resolve 往返；
+  /// 与完整预热 warm 的唯一区别是不调用 preload，因此不产生视频预取流量。
+  /// 与「预开下一集」「长视频预缓冲」两个全局开关仍完全解耦。
+  void warmPlan(Drama drama, {required int quality}) {
+    if (drama.id.isEmpty || _cache.containsKey(drama.id)) return;
+    final entry = _WarmedDrama(drama.id);
+    _cache[drama.id] = entry;
+    // 消费 B1 已备好的元数据，省掉 detail/seasons 两次网络往返。
+    final meta = _metaCache.remove(drama.id);
+    final repo = _repo;
+    unawaited(() async {
+      try {
+        final detail = meta?.detail ?? await repo.detail(drama);
+        if (!identical(_cache[drama.id], entry) || detail.episodes.isEmpty) {
+          return;
+        }
+        final seasons = meta?.seasons ?? await repo
+            .seasons(drama)
+            .catchError((Object _) => <DramaSeason>[]);
+        if (!identical(_cache[drama.id], entry)) return;
+        // 起始集口径必须与真正播放一致，否则 seedPlan 对不上会播错集。
+        final start = recommendStartIndex(drama.id, detail.episodes.length);
+        entry.startIndex = start;
+        // 只解析播放地址，不 preload：中档不拉视频流。
+        final plan = await repo.resolve(
+          drama,
+          detail.episodes[start],
+          quality: quality,
+        );
+        final stillWanted = identical(_cache[drama.id], entry);
+        if (!stillWanted) {
+          unawaited(repo.release(plan.session).catchError((Object _) {}));
+          return;
+        }
+        entry.detail = detail;
+        entry.seasons = seasons;
+        entry.plan = plan;
+      } catch (_) {
+        // 中档预热失败不影响正常播放：滑到该剧时 _ensure 会走常规 resolve。
       }
     }());
   }
@@ -411,14 +457,28 @@ class _RecommendPageState extends State<RecommendPage> {
     });
   }
 
-  /// B1 预热当前位置往后 2 部剧的轻量元数据（详情/季列表）。
+  /// B1 预热当前位置往后 2 部剧，深度由「预热强度」决定：
+  /// 浅=仅元数据（详情/季列表）；中=元数据+首集播放地址（resolve，不拉流）；
+  /// 深=完整预热（含 preload 拉流）。三档都只作用于推荐流 B1，与「预开下一集」
+  /// 「长视频预缓冲」两个全局开关无关，也不影响常规点播。
   /// 用「当前位置」而非固定列表头：切出/切回时用户已刷到中段，预热接下来
-  /// 会刷到的剧才有意义。warmMeta 内部按 id 去重，已热/已完整预热的自动跳过。
-  /// 受「推荐预热」三段开关控制；不创建 native 会话、不预缓冲视频。
+  /// 会刷到的剧才有意义。各档内部按 id 去重，已热/已完整预热的自动跳过。
+  /// 受「推荐预热」三段开关控制。
   Future<void> _warmB1Ahead() async {
     if (!mounted || !await _b1PreheatAllowed() || !mounted) return;
+    final depth = widget.store.feedPreheatDepth;
+    final quality = widget.store.playbackPreferences.quality;
     for (var delta = 0; delta < 2 && _current + delta < _items.length; delta++) {
-      _warmer.warmMeta(_items[_current + delta]);
+      final drama = _items[_current + delta];
+      switch (depth) {
+        case 'deep':
+          _warmer.warm(drama, quality: quality);
+        case 'medium':
+          _warmer.warmPlan(drama, quality: quality);
+        case 'light':
+        default:
+          _warmer.warmMeta(drama);
+      }
     }
   }
 

@@ -650,6 +650,21 @@ class SettingsSection extends StatelessWidget {
                   tr('自动：仅当「我的-代理」开关打开时才预热；开启：始终预热；关闭：不预热。仅影响推荐沉浸刷剧的切剧流畅度'),
                   style: TextStyle(fontSize: 12, color: Colors.grey),
                 ),
+                Text(tr('预热强度'), style: TextStyle(fontSize: 16)),
+                SegmentedButton<String>(
+                  segments: [
+                    ButtonSegment(value: 'light', label: Text(tr('浅'))),
+                    ButtonSegment(value: 'medium', label: Text(tr('中'))),
+                    ButtonSegment(value: 'deep', label: Text(tr('深'))),
+                  ],
+                  selected: {store.feedPreheatDepth},
+                  onSelectionChanged: (value) =>
+                      saveSetting(context, () => store.setFeedPreheatDepth(value.first)),
+                ),
+                Text(
+                  tr('浅：只提前备好详情与选集；中：再多备好首集播放地址；深：连视频一起预加载。越深切剧越快但越耗流量，仅影响推荐沉浸刷剧，与预开下一集、长视频预缓冲无关'),
+                  style: TextStyle(fontSize: 12, color: Colors.grey),
+                ),
               ],
             ),
           ),
