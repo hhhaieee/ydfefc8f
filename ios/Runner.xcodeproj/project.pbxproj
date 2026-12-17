@@ -239,7 +239,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -e\n/bin/sh \"$FLUTTER_ROOT/packages/flutter_tools/bin/xcode_backend.sh\" embed_and_thin\nplist=\"$TARGET_BUILD_DIR/$INFOPLIST_PATH\"\n/usr/libexec/PlistBuddy -c \"Set :CFBundleDisplayName 虹虹\" -c \"Set :CFBundleName Honghong\" \"$plist\"\nstrings=\"$(dirname \"$plist\")/zh-Hans.lproj/InfoPlist.strings\"\nmkdir -p \"$(dirname \"$strings\")\"\nrm -f \"$strings\"\n/usr/libexec/PlistBuddy -c \"Add :CFBundleDisplayName string 虹虹\" \"$strings\"\nplutil -convert binary1 \"$strings\"\n";
+			shellScript = "set -e\n/bin/sh \"$FLUTTER_ROOT/packages/flutter_tools/bin/xcode_backend.sh\" embed_and_thin\nplist=\"$TARGET_BUILD_DIR/$INFOPLIST_PATH\"\n/usr/libexec/PlistBuddy -c \"Set :CFBundleDisplayName 流星\" -c \"Set :CFBundleName Liuxing\" \"$plist\"\nstrings=\"$(dirname \"$plist\")/zh-Hans.lproj/InfoPlist.strings\"\nmkdir -p \"$(dirname \"$strings\")\"\nrm -f \"$strings\"\n/usr/libexec/PlistBuddy -c \"Add :CFBundleDisplayName string 流星\" \"$strings\"\nplutil -convert binary1 \"$strings\"\n";
 		};
 		9740EEB61CF901F6004384FC /* Run Script */ = {
 			isa = PBXShellScriptBuildPhase;
