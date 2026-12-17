@@ -219,9 +219,14 @@ abstract class AppRepository {
       throw AppFailure(tr('当前环境不支持管理模块'));
   Future<Map<String, dynamic>> manageUploadModule(String token, String file) async =>
       throw AppFailure(tr('当前环境不支持管理模块'));
+  Future<Map<String, dynamic>> manageUploadInstalledModule(String token, String id) async =>
+      throw AppFailure(tr('当前环境不支持管理模块'));
   Future<Map<String, dynamic>> manageRemoveModule(String token, String id) async =>
       throw AppFailure(tr('当前环境不支持管理模块'));
   Future<Map<String, dynamic>> manageDeleteModuleRepo(String token, String id) async =>
+      throw AppFailure(tr('当前环境不支持管理模块'));
+  Future<Map<String, dynamic>> manageSetVisibility(
+          String token, bool normal, bool adult) async =>
       throw AppFailure(tr('当前环境不支持管理模块'));
   Map<String, int> missingSourceDownloads() => const {};
   Future<List<String>> suggestions(String source, String query) async =>
@@ -1137,7 +1142,10 @@ class NativeRepository extends AppRepository {
     return ModuleStore([
       for (final row in result['items'] as List? ?? const [])
         ModuleIndexEntry.fromJson(Map<String, dynamic>.from(row as Map)),
-    ], warning: result['warning'] as String? ?? '');
+    ],
+        warning: result['warning'] as String? ?? '',
+        visibility: ModuleVisibility.fromJson(
+            result['visibility'] as Map<String, dynamic>?));
   }
 
   @override
@@ -1198,6 +1206,12 @@ class NativeRepository extends AppRepository {
           {'action': 'manageUploadModule', 'token': token, 'file': file}));
 
   @override
+  Future<Map<String, dynamic>> manageUploadInstalledModule(
+          String token, String id) async =>
+      Map<String, dynamic>.from(await _call(
+          {'action': 'manageUploadInstalledModule', 'token': token, 'source': id}));
+
+  @override
   Future<Map<String, dynamic>> manageRemoveModule(
           String token, String id) async =>
       Map<String, dynamic>.from(await _call(
@@ -1208,6 +1222,16 @@ class NativeRepository extends AppRepository {
           String token, String id) async =>
       Map<String, dynamic>.from(await _call(
           {'action': 'manageDeleteModuleRepo', 'token': token, 'source': id}));
+
+  @override
+  Future<Map<String, dynamic>> manageSetVisibility(
+          String token, bool normal, bool adult) async =>
+      Map<String, dynamic>.from(await _call({
+        'action': 'manageSetVisibility',
+        'token': token,
+        'showNormal': normal,
+        'showAdult': adult,
+      }));
 
   @override
   Map<String, int> missingSourceDownloads() {

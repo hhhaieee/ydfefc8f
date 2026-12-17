@@ -71,10 +71,31 @@ class ModuleIndexEntry {
   final bool bundled;
 }
 
+/// 百宝袋全部分类可见性配置。normal/adult 分别控制普通/限制级模块是否展示。
+/// 缺省时两类都为 true，兼容旧索引（没有 visibility 字段）。
+class ModuleVisibility {
+  const ModuleVisibility({this.normal = true, this.adult = true});
+  factory ModuleVisibility.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const ModuleVisibility();
+    final normal = json['normal'] == true;
+    final adult = json['adult'] == true;
+    // 两个都 false 视为未配置，回落为都显示。
+    if (!normal && !adult) return const ModuleVisibility();
+    return ModuleVisibility(normal: normal, adult: adult);
+  }
+  final bool normal;
+  final bool adult;
+}
+
 class ModuleStore {
-  const ModuleStore(this.entries, {this.warning = ''});
+  const ModuleStore(
+    this.entries, {
+    this.warning = '',
+    this.visibility = const ModuleVisibility(),
+  });
   final List<ModuleIndexEntry> entries;
   final String warning;
+  final ModuleVisibility visibility;
 }
 
 bool isNewerModuleVersion(String latest, String installed) {

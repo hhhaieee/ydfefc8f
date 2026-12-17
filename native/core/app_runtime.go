@@ -94,6 +94,8 @@ type nativeInput struct {
 	Force           bool                    `json:"force"`
 	Bundled         bool                    `json:"bundled"`
 	Baibao          bool                    `json:"baibao"`
+	ShowNormal      bool                    `json:"showNormal"`
+	ShowAdult       bool                    `json:"showAdult"`
 	Version         string                  `json:"version"`
 	Since           string                  `json:"since"`
 	Account         json.RawMessage         `json:"account"`
@@ -361,7 +363,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 	duration := 60 * time.Second
 	if input.Action == "moveDownloads" || input.Action == "deleteAllData" {
 		duration = 10 * time.Minute
-	} else if input.Action == "manageVerifyToken" || input.Action == "manageUploadModule" || input.Action == "manageRemoveModule" || input.Action == "manageDeleteModuleRepo" {
+	} else if input.Action == "manageVerifyToken" || input.Action == "manageUploadModule" || input.Action == "manageUploadInstalledModule" || input.Action == "manageSetVisibility" || input.Action == "manageRemoveModule" || input.Action == "manageDeleteModuleRepo" {
 		duration = 3 * time.Minute
 	} else if input.Action == "cacheDownloadDanmaku" {
 		duration = 2 * time.Minute
@@ -427,6 +429,10 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.manageVerifyToken(ctx, input.Token)
 	case "manageUploadModule":
 		return engine.manageUploadModule(ctx, input.Token, input.File)
+	case "manageUploadInstalledModule":
+		return engine.manageUploadInstalledModule(ctx, input.Token, input.Source)
+	case "manageSetVisibility":
+		return engine.manageSetVisibility(ctx, input.Token, input.ShowNormal, input.ShowAdult)
 	case "manageRemoveModule":
 		return engine.manageRemoveModule(ctx, input.Token, input.Source)
 	case "manageDeleteModuleRepo":

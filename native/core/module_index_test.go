@@ -117,3 +117,25 @@ func TestModuleIndexMirrorsMatchFilePatterns(t *testing.T) {
 		t.Fatalf("index mirrors (%d) != file mirrors (%d)", len(moduleIndexAddresses), len(moduleFileAddresses))
 	}
 }
+
+func TestParseBaibaoVisibility(t *testing.T) {
+	// 旧索引没有 visibility 字段：默认两类都显示。
+	_, v, err := parseBaibaoIndex([]byte(`{"format":1,"modules":[]}`))
+	if err != nil || !v.Normal || !v.Adult {
+		t.Fatalf("legacy visibility = %+v, %v; want both true", v, err)
+	}
+	// 显式只开普通。
+	_, v, err = parseBaibaoIndex([]byte(`{"format":1,"visibility":{"normal":true,"adult":false},"modules":[]}`))
+	if err != nil || !v.Normal || v.Adult {
+		t.Fatalf("normal-only visibility = %+v, %v", v, err)
+	}
+	// 显式只开限制。
+	_, v, err = parseBaibaoIndex([]byte(`{"format":1,"visibility":{"normal":false,"adult":true},"modules":[]}`))
+	if err != nil || v.Normal || !v.Adult {
+		t.Fatalf("adult-only visibility = %+v, %v", v, err)
+	}
+	// 两个都 false 是非法配置：normalize 回落为都显示。
+	if got := (moduleVisibility{}).normalize(); !got.Normal || !got.Adult {
+		t.Fatalf("empty visibility should default to both true, got %+v", got)
+	}
+}

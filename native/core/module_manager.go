@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -133,9 +135,30 @@ func sha256Hex(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// moduleVisibility 是百宝袋的全部分类可见性配置，写进 index.json 顶层，对所有用户生效。
+// 缺省（旧索引没有该字段）时 Normal/Adult 均视为 true，保持兼容。
+type moduleVisibility struct {
+	Normal bool `json:"normal"`
+	Adult  bool `json:"adult"`
+}
+
+// defaultVisibility 返回默认可见性：两类都显示。
+func defaultVisibility() moduleVisibility {
+	return moduleVisibility{Normal: true, Adult: true}
+}
+
+// normalize 补齐旧索引里缺省的可见性字段：都是 false 时视为未配置，回落到默认（都显示）。
+func (v moduleVisibility) normalize() moduleVisibility {
+	if !v.Normal && !v.Adult {
+		return defaultVisibility()
+	}
+	return v
+}
+
 type githubIndexDoc struct {
-	Format  int                `json:"format"`
-	Modules []moduleIndexEntry `json:"modules"`
+	Format     int                `json:"format"`
+	Visibility moduleVisibility   `json:"visibility,omitempty"`
+	Modules    []moduleIndexEntry `json:"modules"`
 }
 
 // githubGetIndex 读取索引仓的 index.json，返回解析后的索引与 blob sha（PUT 时需要）。
@@ -167,6 +190,8 @@ func githubGetIndex(ctx context.Context, client *http.Client, token, repo string
 	if doc.Modules == nil {
 		doc.Modules = []moduleIndexEntry{}
 	}
+	// 旧索引没有 visibility 字段时补齐为默认（两类都显示），避免写回时误隐藏。
+	doc.Visibility = doc.Visibility.normalize()
 	return doc, meta.SHA, nil
 }
 
@@ -225,6 +250,39 @@ func githubDefaultBranch(ctx context.Context, client *http.Client, token, repo s
 	return info.DefaultBranch, nil
 }
 
+// githubDeleteFile 从仓库删除一个文件。先查 SHA，404 视为已删（幂等）。
+func githubDeleteFile(ctx context.Context, client *http.Client, token, repo, filePath, branch string) error {
+	metaBody, status, err := githubRequest(ctx, client, token, http.MethodGet,
+		"/repos/"+repo+"/contents/"+filePath, nil)
+	if err != nil {
+		return err
+	}
+	if status == http.StatusNotFound {
+		return nil
+	}
+	if status < 200 || status >= 300 {
+		return githubStatusError(status, metaBody)
+	}
+	var meta struct {
+		SHA string `json:"sha"`
+	}
+	if json.Unmarshal(metaBody, &meta) == nil && meta.SHA != "" {
+		body, status, err := githubRequest(ctx, client, token, http.MethodDelete,
+			"/repos/"+repo+"/contents/"+filePath, map[string]any{
+				"message": "manage module delete",
+				"sha":     meta.SHA,
+				"branch":  branch,
+			})
+		if err != nil {
+			return err
+		}
+		if status < 200 || status >= 300 && status != http.StatusNotFound {
+			return githubStatusError(status, body)
+		}
+	}
+	return nil
+}
+
 // manageVerifyToken 验证 Token 是否有效，并返回登录名。
 func (engine *nativeEngine) manageVerifyToken(ctx context.Context, token string) (map[string]any, error) {
 	if strings.TrimSpace(token) == "" {
@@ -272,6 +330,36 @@ func (engine *nativeEngine) manageUploadModule(ctx context.Context, token, file 
 	if err != nil {
 		return nil, err
 	}
+	return engine.uploadModuleBytes(ctx, token, manifestBytes, codeBytes)
+}
+
+// manageUploadInstalledModule 把本机已安装的模块直接上传到百宝袋仓库。
+// 从 dataDir/modules/{id}/ 读取 manifest.json 与 main.js，复用与 zip 上传相同的校验与推送逻辑。
+func (engine *nativeEngine) manageUploadInstalledModule(ctx context.Context, token, id string) (map[string]any, error) {
+	if strings.TrimSpace(token) == "" {
+		return nil, errors.New("请先填写 GitHub Token")
+	}
+	if !moduleIDPattern.MatchString(id) {
+		return nil, errors.New("模块 id 格式无效")
+	}
+	if engine.downloader == nil {
+		return nil, errors.New("模块目录尚未就绪")
+	}
+	dir := filepath.Join(engine.downloader.moduleRoot(), id)
+	manifestBytes, err := os.ReadFile(filepath.Join(dir, moduleManifest))
+	if err != nil {
+		return nil, fmt.Errorf("找不到已安装模块的 %s：%s", moduleManifest, id)
+	}
+	codeBytes, err := os.ReadFile(filepath.Join(dir, moduleEntry))
+	if err != nil {
+		return nil, fmt.Errorf("找不到已安装模块的 %s：%s", moduleEntry, id)
+	}
+	return engine.uploadModuleBytes(ctx, token, manifestBytes, codeBytes)
+}
+
+// uploadModuleBytes 是上传的公共实现：校验 manifest、校验 Token、把两个文件推送到单仓库并追加索引。
+// 入参是 manifest.json 与 main.js 的原始字节，来源可以是 zip，也可以是本机已安装模块目录。
+func (engine *nativeEngine) uploadModuleBytes(ctx context.Context, token string, manifestBytes, codeBytes []byte) (map[string]any, error) {
 	var manifest manageManifest
 	if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
 		return nil, errors.New("manifest.json 格式无效")
@@ -282,8 +370,8 @@ func (engine *nativeEngine) manageUploadModule(ctx context.Context, token, file 
 	if manifest.API != moduleAPIVersion {
 		return nil, fmt.Errorf("模块 api 版本应为 %d", moduleAPIVersion)
 	}
-	tag, ok := normalizeModuleTag(manifest.Version)
-	if !ok {
+	// 单仓库模式不再打 git tag，但仍校验版本号为 X.Y.Z 格式。
+	if _, ok := normalizeModuleTag(manifest.Version); !ok {
 		return nil, errors.New("版本号格式无效，应为 X.Y.Z（如 1.0.0）")
 	}
 
@@ -307,102 +395,23 @@ func (engine *nativeEngine) manageUploadModule(ctx context.Context, token, file 
 		return nil, errors.New("无法读取 GitHub 账号信息")
 	}
 
-	// 读取当前索引，决定复用已有模块仓库还是新建。
+	// 单仓库模式：所有模块文件集中放在索引仓库的 modules/{id}/ 目录下，
+	// 不再为每个模块创建独立仓库、也不再打 tag，从根上避免死链与 tag 正则问题。
 	index, indexSHA, err := githubGetIndex(ctx, client, token, baibaoManageIndexRepo)
 	if err != nil {
 		return nil, err
 	}
-	repo := ""
-	for _, entry := range index.Modules {
-		if entry.ID == manifest.ID && strings.TrimSpace(entry.Repo) != "" {
-			repo = entry.Repo
-			break
-		}
-	}
-	created := false
-	if repo == "" {
-		name := randomRepoName()
-		createBody, status, err := githubRequest(ctx, client, token, http.MethodPost, "/user/repos", map[string]any{
-			"name":         name,
-			"description":  "",
-			"homepage":     "",
-			"private":      false,
-			"auto_init":    true,
-			"has_issues":   false,
-			"has_projects": false,
-			"has_wiki":     false,
-		})
-		if err != nil {
-			return nil, errors.New("无法创建模块仓库，请检查网络")
-		}
-		if status < 200 || status >= 300 {
-			return nil, githubStatusError(status, createBody)
-		}
-		var createdRepo struct {
-			FullName string `json:"full_name"`
-		}
-		if json.Unmarshal(createBody, &createdRepo) != nil || strings.TrimSpace(createdRepo.FullName) == "" {
-			return nil, errors.New("创建仓库后无法读取仓库信息")
-		}
-		repo = createdRepo.FullName
-		created = true
-	}
-
-	branch, err := githubDefaultBranch(ctx, client, token, repo)
-	if err != nil {
-		return nil, err
-	}
-	if err := githubPutFile(ctx, client, token, repo, moduleManifest, branch, manifestBytes); err != nil {
+	modulePath := "modules/" + manifest.ID
+	branch := "main"
+	if err := githubPutFile(ctx, client, token, baibaoManageIndexRepo, modulePath+"/"+moduleManifest, branch, manifestBytes); err != nil {
 		return nil, fmt.Errorf("上传 manifest.json 失败：%w", err)
 	}
-	if err := githubPutFile(ctx, client, token, repo, moduleEntry, branch, codeBytes); err != nil {
+	if err := githubPutFile(ctx, client, token, baibaoManageIndexRepo, modulePath+"/"+moduleEntry, branch, codeBytes); err != nil {
 		return nil, fmt.Errorf("上传 main.js 失败：%w", err)
 	}
 
-	// 取分支最新 commit，打上与版本号对应的 tag。
-	refBody, status, err := githubRequest(ctx, client, token, http.MethodGet,
-		"/repos/"+repo+"/git/ref/heads/"+branch, nil)
-	if err != nil {
-		return nil, err
-	}
-	if status < 200 || status >= 300 {
-		return nil, githubStatusError(status, refBody)
-	}
-	var ref struct {
-		Object struct {
-			SHA string `json:"sha"`
-		} `json:"object"`
-	}
-	if json.Unmarshal(refBody, &ref) != nil || ref.Object.SHA == "" {
-		return nil, errors.New("无法读取仓库最新提交")
-	}
-	tagBody, status, err := githubRequest(ctx, client, token, http.MethodPost,
-		"/repos/"+repo+"/git/refs", map[string]any{
-			"ref": "refs/tags/" + tag,
-			"sha": ref.Object.SHA,
-		})
-	if err != nil {
-		return nil, err
-	}
-	if status >= 300 && status != http.StatusUnprocessableEntity {
-		return nil, githubStatusError(status, tagBody)
-	}
-	// 422 表示 tag 已存在：只要版本更高就允许覆盖式复用（tag 仍指向最新提交需更新）。
-	if status == http.StatusUnprocessableEntity {
-		_, status, err = githubRequest(ctx, client, token, http.MethodPatch,
-			"/repos/"+repo+"/git/refs/tags/"+tag, map[string]any{
-				"sha":   ref.Object.SHA,
-				"force": true,
-			})
-		if err != nil {
-			return nil, err
-		}
-		if status < 200 || status >= 300 {
-			return nil, errors.New("打 tag 失败：该版本号已存在且无法更新")
-		}
-	}
-
 	// 追加索引记录（同一个 id 保留多条，App 只认最高版本）。
+	// Repo 仍填索引仓库以保持字段完整，Path 指向模块目录；Tag 留空由 path 模式标识。
 	entry := moduleIndexEntry{
 		ID:          manifest.ID,
 		Name:        strings.TrimSpace(manifest.Name),
@@ -410,8 +419,8 @@ func (engine *nativeEngine) manageUploadModule(ctx context.Context, token, file 
 		Description: manifest.Description,
 		API:         manifest.API,
 		Adult:       manifest.Adult,
-		Repo:        repo,
-		Tag:         tag,
+		Repo:        baibaoManageIndexRepo,
+		Path:        modulePath,
 		SHA256: map[string]string{
 			moduleManifest: sha256Hex(manifestBytes),
 			moduleEntry:    sha256Hex(codeBytes),
@@ -434,10 +443,35 @@ func (engine *nativeEngine) manageUploadModule(ctx context.Context, token, file 
 		"id":      entry.ID,
 		"name":    entry.Name,
 		"version": entry.Version,
-		"tag":     tag,
-		"repo":    repo,
-		"created": created,
+		"path":    modulePath,
+		"repo":    baibaoManageIndexRepo,
+		"created": true,
 	}, nil
+}
+
+// manageSetVisibility 设置百宝袋全部分类的可见性（对所有用户生效）。
+// normal/adult 分别控制普通/限制级模块是否出现在百宝袋；至少一个为 true。
+func (engine *nativeEngine) manageSetVisibility(ctx context.Context, token string, normal, adult bool) (map[string]any, error) {
+	if strings.TrimSpace(token) == "" {
+		return nil, errors.New("请先填写 GitHub Token")
+	}
+	if !normal && !adult {
+		return nil, errors.New("普通与限制至少要保留一类可见")
+	}
+	client := engine.githubClient()
+	index, _, err := githubGetIndex(ctx, client, token, baibaoManageIndexRepo)
+	if err != nil {
+		return nil, err
+	}
+	index.Visibility = moduleVisibility{Normal: normal, Adult: adult}
+	indexRaw, err := json.MarshalIndent(index, "", "  ")
+	if err != nil {
+		return nil, errors.New("生成索引文件失败")
+	}
+	if err := githubPutFile(ctx, client, token, baibaoManageIndexRepo, "index.json", "main", indexRaw); err != nil {
+		return nil, fmt.Errorf("更新索引失败：%w", err)
+	}
+	return map[string]any{"normal": normal, "adult": adult}, nil
 }
 
 // manageRemoveModule 从索引里下架一个模块的所有版本（不删除仓库）。
@@ -474,25 +508,11 @@ func (engine *nativeEngine) manageRemoveModule(ctx context.Context, token, id st
 	return map[string]any{"id": id, "removed": removed}, nil
 }
 
-// githubDeleteRepo 彻底删除一个 GitHub 仓库。404 视为已删除（幂等）。
-func githubDeleteRepo(ctx context.Context, client *http.Client, token, repo string) error {
-	body, status, err := githubRequest(ctx, client, token, http.MethodDelete, "/repos/"+repo, nil)
-	if err != nil {
-		return err
-	}
-	if status >= 200 && status < 300 || status == http.StatusNotFound {
-		return nil
-	}
-	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		return errors.New("Token 无权删除该仓库，需要勾选 delete_repo 权限且账号对仓库有管理员权限")
-	}
-	return githubStatusError(status, body)
-}
-
-// manageDeleteModuleRepo 彻底删除模块：先从索引收集该模块 id 用到的所有仓库，
-// 逐个删除这些仓库，最后把模块从索引里下架。只删索引里登记的仓库，
-// 传入的 id 必须先在索引里存在且仓库归属格式合法，避免误删任意仓库。
-// 注意：仓库删除不可逆，调用方 UI 必须二次确认。
+// manageDeleteModuleRepo 彻底删除模块：删除单仓库 modules/{id}/ 目录下的
+// manifest.json 与 main.js，再把模块从索引里下架。不再删除任何仓库，
+// 因此不再需要 delete_repo 权限，也从根本上避免了死链问题。
+// 兼容旧条目：若索引里该 id 仍是独立仓库模式，则删除其仓库根目录的两个文件
+// （不删仓库本身）。调用方 UI 必须二次确认。
 func (engine *nativeEngine) manageDeleteModuleRepo(ctx context.Context, token, id string) (map[string]any, error) {
 	if strings.TrimSpace(token) == "" {
 		return nil, errors.New("请先填写 GitHub Token")
@@ -505,16 +525,26 @@ func (engine *nativeEngine) manageDeleteModuleRepo(ctx context.Context, token, i
 	if err != nil {
 		return nil, err
 	}
-	// 收集该 id 的所有版本所在仓库（去重），只删索引里登记的仓库。
-	repos := make([]string, 0, 4)
+	// 收集要删除的文件（repo + path），去重；同时从索引移除该 id 的所有版本。
+	type fileTarget struct{ repo, file string }
+	targets := make([]fileTarget, 0, 8)
 	seen := map[string]bool{}
+	add := func(repo, file string) {
+		key := repo + "|" + file
+		if moduleIndexRepo.MatchString(repo) && !seen[key] {
+			seen[key] = true
+			targets = append(targets, fileTarget{repo, file})
+		}
+	}
 	kept := make([]moduleIndexEntry, 0, len(index.Modules))
 	for _, entry := range index.Modules {
 		if entry.ID == id {
-			repo := strings.TrimSpace(entry.Repo)
-			if moduleIndexRepo.MatchString(repo) && !seen[repo] {
-				seen[repo] = true
-				repos = append(repos, repo)
+			if entry.Path != "" {
+				add(baibaoManageIndexRepo, entry.Path+"/"+moduleManifest)
+				add(baibaoManageIndexRepo, entry.Path+"/"+moduleEntry)
+			} else {
+				add(entry.Repo, moduleManifest)
+				add(entry.Repo, moduleEntry)
 			}
 			continue
 		}
@@ -524,12 +554,12 @@ func (engine *nativeEngine) manageDeleteModuleRepo(ctx context.Context, token, i
 	if removed == 0 {
 		return nil, fmt.Errorf("索引里没有模块 %s", id)
 	}
-	deleted := make([]string, 0, len(repos))
-	for _, repo := range repos {
-		if err := githubDeleteRepo(ctx, client, token, repo); err != nil {
-			return nil, fmt.Errorf("删除仓库 %s 失败：%w", repo, err)
+	deletedFiles := make([]string, 0, len(targets))
+	for _, target := range targets {
+		if err := githubDeleteFile(ctx, client, token, target.repo, target.file, "main"); err != nil {
+			return nil, fmt.Errorf("删除文件 %s/%s 失败：%w", target.repo, target.file, err)
 		}
-		deleted = append(deleted, repo)
+		deletedFiles = append(deletedFiles, target.repo+"/"+target.file)
 	}
 	index.Modules = kept
 	indexRaw, err := json.MarshalIndent(index, "", "  ")
@@ -539,5 +569,5 @@ func (engine *nativeEngine) manageDeleteModuleRepo(ctx context.Context, token, i
 	if err := githubPutFile(ctx, client, token, baibaoManageIndexRepo, "index.json", "main", indexRaw); err != nil {
 		return nil, fmt.Errorf("更新索引失败：%w", err)
 	}
-	return map[string]any{"id": id, "removed": removed, "deletedRepos": deleted}, nil
+	return map[string]any{"id": id, "removed": removed, "deletedFiles": deletedFiles}, nil
 }

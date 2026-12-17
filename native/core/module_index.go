@@ -48,6 +48,7 @@ var (
 	}
 	moduleIndexRepo = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$`)
 	moduleIndexTag  = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
+	moduleIndexPath = regexp.MustCompile(`^modules/[a-z0-9][a-z0-9_-]*$`)
 	moduleIndexHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
@@ -60,14 +61,25 @@ type moduleIndexEntry struct {
 	Adult       bool              `json:"adult"`
 	Repo        string            `json:"repo"`
 	Tag         string            `json:"tag"`
+	// Path 非空表示模块文件存在单仓库的该目录下（如 modules/vipmov），
+	// 下载时忽略 Repo/Tag，直接从索引仓库 main 分支的 Path 取文件。为空则走旧 Repo/Tag 逻辑。
+	Path        string            `json:"path,omitempty"`
 	SHA256      map[string]string `json:"sha256"`
 	Bundled     bool              `json:"bundled,omitempty"`
 }
 
 func (entry moduleIndexEntry) usable() bool {
-	return entry.API == moduleAPIVersion && moduleIDPattern.MatchString(entry.ID) && strings.TrimSpace(entry.Name) != "" &&
-		moduleIndexRepo.MatchString(entry.Repo) && moduleIndexTag.MatchString(entry.Tag) &&
-		moduleIndexHash.MatchString(entry.SHA256[moduleManifest]) && moduleIndexHash.MatchString(entry.SHA256[moduleEntry])
+	if entry.API != moduleAPIVersion || !moduleIDPattern.MatchString(entry.ID) || strings.TrimSpace(entry.Name) == "" ||
+		!moduleIndexRepo.MatchString(entry.Repo) ||
+		!moduleIndexHash.MatchString(entry.SHA256[moduleManifest]) || !moduleIndexHash.MatchString(entry.SHA256[moduleEntry]) {
+		return false
+	}
+	if entry.Path != "" {
+		// 单仓库模式：path 必须合法；tag 可为空。
+		return moduleIndexPath.MatchString(entry.Path)
+	}
+	// 旧模式：必须有三段式 tag。
+	return moduleIndexTag.MatchString(entry.Tag)
 }
 
 func parseModuleIndex(raw []byte) ([]moduleIndexEntry, error) {
@@ -129,7 +141,7 @@ func (engine *nativeEngine) indexedModulePackage(ctx context.Context, id string,
 	}
 	entries, mirror, err := engine.moduleIndex(ctx)
 	if baibao {
-		entries, mirror, err = engine.baibaoIndex(ctx)
+		entries, _, mirror, err = engine.baibaoIndex(ctx)
 	}
 	if err != nil {
 		return nil, err
@@ -155,7 +167,14 @@ func (engine *nativeEngine) fetchIndexedFile(ctx context.Context, entry moduleIn
 	var failures []string
 	for offset := range moduleFileAddresses {
 		pattern := moduleFileAddresses[(mirror+offset)%len(moduleFileAddresses)]
-		data, err := engine.fetchModuleResource(ctx, fmt.Sprintf(pattern, entry.Repo, entry.Tag, name), limit)
+		address := ""
+		if entry.Path != "" {
+			// 单仓库模式：文件在索引仓库 main 分支的 path 目录下。
+			address = fmt.Sprintf(pattern, baibaoManageIndexRepo, "main", entry.Path+"/"+name)
+		} else {
+			address = fmt.Sprintf(pattern, entry.Repo, entry.Tag, name)
+		}
+		data, err := engine.fetchModuleResource(ctx, address, limit)
 		if err == nil {
 			sum := sha256.Sum256(data)
 			if hex.EncodeToString(sum[:]) == entry.SHA256[name] {
@@ -195,25 +214,51 @@ func zipModuleFiles(manifest, code []byte) ([]byte, error) {
 	return buffer.Bytes(), nil
 }
 
-func (engine *nativeEngine) baibaoIndex(ctx context.Context) ([]moduleIndexEntry, int, error) {
+// parseBaibaoIndex 解析百宝袋索引，返回模块条目与全部分类可见性配置。
+func parseBaibaoIndex(raw []byte) ([]moduleIndexEntry, moduleVisibility, error) {
+	var doc struct {
+		Format     int                `json:"format"`
+		Visibility moduleVisibility   `json:"visibility"`
+		Modules    []moduleIndexEntry `json:"modules"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, moduleVisibility{}, errors.New("索引格式无效")
+	}
+	if doc.Format != moduleIndexFormat {
+		return nil, moduleVisibility{}, fmt.Errorf("索引格式为第 %d 版，请更新应用", doc.Format)
+	}
+	entries := []moduleIndexEntry{}
+	for _, entry := range doc.Modules {
+		if entry.usable() {
+			entries = append(entries, entry)
+		}
+	}
+	return entries, doc.Visibility.normalize(), nil
+}
+
+func (engine *nativeEngine) baibaoIndex(ctx context.Context) ([]moduleIndexEntry, moduleVisibility, int, error) {
 	var failures []string
 	for mirror, address := range baibaoIndexAddresses {
 		raw, err := engine.fetchModuleResource(ctx, address, moduleIndexBytes)
 		if err == nil {
 			var entries []moduleIndexEntry
-			if entries, err = parseModuleIndex(raw); err == nil {
-				return entries, mirror, nil
+			var visibility moduleVisibility
+			if entries, visibility, err = parseBaibaoIndex(raw); err == nil {
+				return entries, visibility, mirror, nil
 			}
 		}
 		failures = append(failures, err.Error())
 	}
-	return nil, 0, fmt.Errorf("读取百宝袋仓库失败：%s", strings.Join(failures, "；"))
+	return nil, moduleVisibility{}, 0, fmt.Errorf("读取百宝袋仓库失败：%s", strings.Join(failures, "；"))
 }
 
 func (engine *nativeEngine) baibaoStore(ctx context.Context) (map[string]any, error) {
-	entries, _, err := engine.baibaoIndex(ctx)
+	entries, visibility, _, err := engine.baibaoIndex(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"items": entries}, nil
+	return map[string]any{
+		"items":      entries,
+		"visibility": visibility,
+	}, nil
 }

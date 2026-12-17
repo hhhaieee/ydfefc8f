@@ -23,6 +23,7 @@ Future<bool?> showBaibaoManager(
   required AppRepository repository,
   required ModuleStore index,
   Set<String> installedIds = const {},
+  List<SourceModule> installedModules = const [],
 }) =>
     showDialog<bool>(
       context: context,
@@ -30,6 +31,7 @@ Future<bool?> showBaibaoManager(
         repository: repository,
         index: index,
         installedIds: installedIds,
+        installedModules: installedModules,
       ),
     );
 
@@ -38,10 +40,12 @@ class _BaibaoManager extends StatefulWidget {
     required this.repository,
     required this.index,
     required this.installedIds,
+    required this.installedModules,
   });
   final AppRepository repository;
   final ModuleStore index;
   final Set<String> installedIds;
+  final List<SourceModule> installedModules;
 
   @override
   State<_BaibaoManager> createState() => _BaibaoManagerState();
@@ -57,6 +61,8 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
   // 正在从本地恢复并静默验证 Token；此期间不闪现登录界面。
   bool _restoring = true;
   String? _removeId;
+  // 全局分类可见性：控制所有用户在百宝袋能看到哪些分类的模块。
+  late ModuleVisibility _visibility = widget.index.visibility;
 
   // 每个 id 只保留最高版本，供下架下拉选择。
   late final List<ModuleIndexEntry> _modules = () {
@@ -181,6 +187,32 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
     _notify(tr('已退出登录'));
   }
 
+  /// 切换某个分类的可见性。至少保留一类可见，否则提示并拒绝。
+  Future<void> _toggleVisibility(bool normal) async {
+    final token = _removeToken.text.trim();
+    if (_login == null || token.isEmpty) {
+      _notify(tr('请先验证 Token'));
+      return;
+    }
+    var nextNormal = normal ? !_visibility.normal : _visibility.normal;
+    var nextAdult = normal ? _visibility.adult : !_visibility.adult;
+    if (!nextNormal && !nextAdult) {
+      _notify(tr('普通与限制至少要保留一类可见'));
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      await widget.repository.manageSetVisibility(token, nextNormal, nextAdult);
+      setState(() => _visibility = ModuleVisibility(normal: nextNormal, adult: nextAdult));
+      _notify(tr('可见性已更新'));
+      if (mounted) Navigator.pop(context, true);
+    } catch (failure) {
+      _notify('${tr('设置失败')}：$failure');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _upload() async {
     final token = _uploadToken.text.trim();
     if (_login == null || token.isEmpty) {
@@ -209,7 +241,38 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
     setState(() => _busy = true);
     try {
       final result = await widget.repository.manageUploadModule(token, location);
-      _notify('${tr('已上传')} ${result['name'] ?? result['id']} ${result['version'] ?? ''} → ${result['repo']} (${result['tag']})');
+      _notify('${tr('已上传')} ${result['name'] ?? result['id']} ${result['version'] ?? ''} → ${result['path'] ?? result['repo'] ?? ''}');
+      if (mounted) Navigator.pop(context, true);
+    } catch (failure) {
+      _notify('${tr('上传失败')}：$failure');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// 从本机已安装的模块里选一个，直接上传到百宝袋仓库（无需选 zip）。
+  Future<void> _uploadInstalled() async {
+    final token = _uploadToken.text.trim();
+    if (_login == null || token.isEmpty) {
+      _notify(tr('请先验证 Token'));
+      return;
+    }
+    if (widget.installedModules.isEmpty) {
+      _notify(tr('没有已安装的模块可上传'));
+      return;
+    }
+    final module = await showDialog<SourceModule>(
+      context: context,
+      builder: (_) => _InstalledModulePicker(modules: widget.installedModules),
+    );
+    if (module == null || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      final result = await widget.repository.manageUploadInstalledModule(
+        token,
+        module.id,
+      );
+      _notify('${tr('已上传')} ${result['name'] ?? result['id']} ${result['version'] ?? ''} → ${result['path'] ?? result['repo'] ?? ''}');
       if (mounted) Navigator.pop(context, true);
     } catch (failure) {
       _notify('${tr('上传失败')}：$failure');
@@ -287,7 +350,7 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
           ],
         ),
         content: Text(
-          '${tr('将永久删除模块')} "$id" ${tr('的 GitHub 仓库，仓库内所有文件与版本都无法恢复。')}\n\n${tr('此操作不可撤销，且需要 Token 勾选 delete_repo 权限。')}',
+          '${tr('将永久删除模块')} "$id" ${tr('在百宝袋仓库中的模块文件与所有索引记录，无法恢复。')}\n\n${tr('此操作不可撤销，仓库本身与其它模块不受影响。')}',
         ),
         actions: [
           FocusRing(
@@ -312,8 +375,8 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
     setState(() => _busy = true);
     try {
       final result = await widget.repository.manageDeleteModuleRepo(token, id);
-      final repos = (result['deletedRepos'] as List?)?.length ?? 0;
-      _notify('${tr('已彻底删除')} $id${tr('，删除仓库数')}：$repos');
+      final files = (result['deletedFiles'] as List?)?.length ?? 0;
+      _notify('${tr('已彻底删除')} $id${tr('，删除文件数')}：$files');
       if (mounted) Navigator.pop(context, true);
     } catch (failure) {
       _notify('${tr('删除失败')}：$failure');
@@ -421,23 +484,93 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
               child: Text((_login ?? '?').substring(0, 1).toUpperCase()),
             ),
             title: Text('${tr('已登录')}: $_login', style: const TextStyle(fontWeight: FontWeight.w700)),
-            subtitle: Text(tr('Token 已保存，退出前无需重复输入')),
-            trailing: OutlinedButton.icon(
-              onPressed: _busy ? null : _signOut,
-              icon: const Icon(Icons.logout_rounded),
-              label: Text(tr('退出登录')),
-            ),
+            subtitle: Text(tr('Token 已保存')),
           ),
           const Divider(),
           const SizedBox(height: 12),
           GroupCard(children: [
-            ListTile(
-              leading: const Icon(Icons.upload_rounded),
-              title: Text(tr('上传模块')),
-              subtitle: Text(tr('选择模块 zip（含 manifest.json 与 main.js），推送到你的仓库并加入百宝袋')),
-              trailing: FilledButton(
-                onPressed: _busy ? null : _upload,
-                child: Text(tr('选择文件')),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+              child: Text(
+                tr('内容可见性'),
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Wrap(
+                spacing: 12,
+                children: [
+                  FilterChip(
+                    avatar: Icon(
+                      Icons.public_rounded,
+                      size: 18,
+                      color: _visibility.normal ? theme.colorScheme.primary : null,
+                    ),
+                    label: Text(tr('普通')),
+                    selected: _visibility.normal,
+                    onSelected: _busy ? null : (_) => _toggleVisibility(true),
+                  ),
+                  FilterChip(
+                    avatar: Icon(
+                      Icons.no_adult_content_rounded,
+                      size: 18,
+                      color: _visibility.adult ? theme.colorScheme.primary : null,
+                    ),
+                    label: Text(tr('限制')),
+                    selected: _visibility.adult,
+                    onSelected: _busy ? null : (_) => _toggleVisibility(false),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+              child: Text(
+                tr('可见性说明'),
+                style: TextStyle(
+                  fontSize: 12,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ]),
+          const SizedBox(height: 16),
+          GroupCard(children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+              child: Text(
+                tr('上传模块'),
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+              child: Wrap(
+                spacing: 12,
+                runSpacing: 8,
+                children: [
+                  FilledButton.icon(
+                    onPressed: _busy ? null : _upload,
+                    icon: const Icon(Icons.upload_file_rounded),
+                    label: Text(tr('选择文件')),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : _uploadInstalled,
+                    icon: const Icon(Icons.extension_rounded),
+                    label: Text(tr('上传已安装模块')),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+              child: Text(
+                tr('上传说明'),
+                style: TextStyle(
+                  fontSize: 12,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
               ),
             ),
           ]),
@@ -471,35 +604,89 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
                   ),
                 ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: OutlinedButton.icon(
-                    onPressed: _busy || _removeId == null ? null : _remove,
-                    icon: const Icon(Icons.delete_outline_rounded),
-                    label: Text(tr('从百宝袋下架')),
-                  ),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: OutlinedButton.icon(
-                    onPressed: _busy || _removeId == null ? null : _deleteRepo,
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.red,
-                      side: BorderSide(color: Colors.red.withValues(alpha: 0.6)),
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
+                child: Wrap(
+                  spacing: 12,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: _busy || _removeId == null ? null : _remove,
+                      icon: const Icon(Icons.delete_outline_rounded),
+                      label: Text(tr('从百宝袋下架')),
                     ),
-                    icon: const Icon(Icons.delete_forever_rounded),
-                    label: Text(tr('彻底删除仓库')),
-                  ),
+                    OutlinedButton.icon(
+                      onPressed: _busy || _removeId == null ? null : _deleteRepo,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.red,
+                        side: BorderSide(color: Colors.red.withValues(alpha: 0.6)),
+                      ),
+                      icon: const Icon(Icons.delete_forever_rounded),
+                      label: Text(tr('彻底删除模块文件')),
+                    ),
+                  ],
                 ),
               ),
             ],
           ),
         ],
       );
+}
+
+/// 已安装模块选择窗口：列出本机已安装的模块，点选一个直接上传。右上角带关闭按钮。
+class _InstalledModulePicker extends StatelessWidget {
+  const _InstalledModulePicker({required this.modules});
+
+  final List<SourceModule> modules;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sorted = [...modules]..sort((a, b) {
+      final byName = a.name.compareTo(b.name);
+      return byName != 0 ? byName : a.id.compareTo(b.id);
+    });
+    return Dialog.fullscreen(
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(tr('选择已安装的模块上传')),
+          centerTitle: false,
+          actions: [
+            IconButton(
+              tooltip: tr('关闭'),
+              icon: const Icon(Icons.close_rounded),
+              onPressed: () => Navigator.pop(context),
+            ),
+          ],
+        ),
+        body: SafeArea(
+          child: ListView.separated(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            itemCount: sorted.length,
+            separatorBuilder: (_, _) => const Divider(height: 1),
+            itemBuilder: (context, index) {
+              final module = sorted[index];
+              return ListTile(
+                leading: const Icon(Icons.extension_rounded),
+                title: Text(
+                  module.name.isEmpty ? module.id : module.name,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(
+                  '${module.adult ? tr('限制') : tr('普通')}  ·  ${module.id}${module.version.isEmpty ? '' : '  ·  v${module.version}'}',
+                ),
+                trailing: Icon(
+                  Icons.cloud_upload_outlined,
+                  size: 20,
+                  color: theme.colorScheme.primary,
+                ),
+                onTap: () => Navigator.pop(context, module),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// 模块选择窗口：全屏、右上角关闭，按名称排序，逐条显示名称 / id / 版本 / 已安装。
@@ -549,7 +736,7 @@ class _ModulePicker extends StatelessWidget {
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
                 subtitle: Text(
-                  '${module.id}  ·  v${module.version}${installed ? '  ·  ${tr('已安装')}' : ''}',
+                  '${module.adult ? tr('限制') : tr('普通')}  ·  ${module.id}  ·  v${module.version}${installed ? '  ·  ${tr('已安装')}' : ''}',
                 ),
                 trailing: installed
                     ? Icon(Icons.check_circle_rounded, color: theme.colorScheme.primary, size: 20)

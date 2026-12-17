@@ -190,11 +190,13 @@ class _ModulesPageState extends State<ModulesPage>
       _show(tr('百宝袋索引尚未加载，请稍后重试'));
       return;
     }
+    final installed = _modules ?? const <SourceModule>[];
     final changed = await showBaibaoManager(
       context,
       repository: _repository,
       index: index,
-      installedIds: {for (final module in _modules ?? const []) module.id},
+      installedIds: {for (final module in installed) module.id},
+      installedModules: installed,
     );
     if (changed == true && mounted) {
       await _loadBaibaoIndex();
@@ -743,7 +745,9 @@ class _ModulesPageState extends State<ModulesPage>
         latest[entry.id] = entry;
       }
     }
+    final visibility = _baibaoIndex?.visibility ?? const ModuleVisibility();
     final listed = latest.values
+        .where((e) => (e.adult ? visibility.adult : visibility.normal))
         .where((e) => _matches(e.id, e.name, e.description))
         .toList()
         ..sort((a, b) => a.id.compareTo(b.id));
