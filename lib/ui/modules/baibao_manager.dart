@@ -298,7 +298,11 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
     setState(() => _busy = true);
     try {
       final result = await widget.repository.manageUploadModule(token, location);
-      _notify('${tr('已上传')} ${result['name'] ?? result['id']} ${result['version'] ?? ''} → ${result['path'] ?? result['repo'] ?? ''}');
+      if (result['duplicate'] == true) {
+        _notify('${tr('该版本已存在，未重复上传')}：${result['name'] ?? result['id']} v${result['version'] ?? ''}');
+      } else {
+        _notify('${tr('已上传')} ${result['name'] ?? result['id']} ${result['version'] ?? ''} → ${result['path'] ?? result['repo'] ?? ''}');
+      }
       _applyIndexSnapshot(result);
     } catch (failure) {
       _notify('${tr('上传失败')}：$failure');
@@ -318,9 +322,15 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
       _notify(tr('没有已安装的模块可上传'));
       return;
     }
+    final onlineVersions = <String, String>{
+      for (final entry in _modules) entry.id: entry.version,
+    };
     final module = await showDialog<SourceModule>(
       context: context,
-      builder: (_) => _InstalledModulePicker(modules: widget.installedModules),
+      builder: (_) => _InstalledModulePicker(
+        modules: widget.installedModules,
+        onlineVersions: onlineVersions,
+      ),
     );
     if (module == null || !mounted) return;
     setState(() => _busy = true);
@@ -329,7 +339,11 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
         token,
         module.id,
       );
-      _notify('${tr('已上传')} ${result['name'] ?? result['id']} ${result['version'] ?? ''} → ${result['path'] ?? result['repo'] ?? ''}');
+      if (result['duplicate'] == true) {
+        _notify('${tr('该版本已存在，未重复上传')}：${result['name'] ?? result['id']} v${result['version'] ?? ''}');
+      } else {
+        _notify('${tr('已上传')} ${result['name'] ?? result['id']} ${result['version'] ?? ''} → ${result['path'] ?? result['repo'] ?? ''}');
+      }
       _applyIndexSnapshot(result);
     } catch (failure) {
       _notify('${tr('上传失败')}：$failure');
@@ -761,19 +775,105 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
       );
 }
 
-/// 已安装模块选择窗口：列出本机已安装的模块，点选一个直接上传。右上角带关闭按钮。
-class _InstalledModulePicker extends StatelessWidget {
-  const _InstalledModulePicker({required this.modules});
+/// 已安装模块相对百宝袋线上索引的上架状态。
+enum _UploadState { none, outdated, uploaded }
+
+class _InstalledRow {
+  const _InstalledRow(this.module, this.state, this.onlineVersion);
+  final SourceModule module;
+  final _UploadState state;
+  final String? onlineVersion;
+}
+
+/// 已安装模块选择窗口：列出本机已安装的模块，标注上架状态，点选一个直接上传。
+/// 未上传的排最前，可更新次之，已上传最后；支持只看未上传与重复上传二次确认。
+class _InstalledModulePicker extends StatefulWidget {
+  const _InstalledModulePicker({
+    required this.modules,
+    required this.onlineVersions,
+  });
 
   final List<SourceModule> modules;
+  // 线上百宝袋索引里每个 id 的最高版本，用于判断未上传/可更新/已上传。
+  final Map<String, String> onlineVersions;
+
+  @override
+  State<_InstalledModulePicker> createState() => _InstalledModulePickerState();
+}
+
+class _InstalledModulePickerState extends State<_InstalledModulePicker> {
+  bool _onlyMissing = false;
+
+  _UploadState _stateOf(SourceModule module) {
+    final online = widget.onlineVersions[module.id];
+    if (online == null) return _UploadState.none;
+    if (isNewerModuleVersion(module.version, online)) return _UploadState.outdated;
+    return _UploadState.uploaded;
+  }
+
+  Future<void> _pick(SourceModule module, _UploadState state) async {
+    if (state == _UploadState.uploaded) {
+      // 已上架的模块再点一次先确认，避免手滑重复上传。
+      final navigator = Navigator.of(context);
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (_) => AlertDialog(
+          title: Text(tr('确认重新上传')),
+          content: Text(
+            tr('{0} 已上架，是否用本机版本重新上传？', [
+              module.name.isEmpty ? module.id : module.name,
+            ]),
+          ),
+          actions: [
+            FocusRing(
+              radius: 20,
+              child: TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: Text(tr('取消')),
+              ),
+            ),
+            FocusRing(
+              radius: 20,
+              child: FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: Text(tr('重新上传')),
+              ),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || ok != true) return;
+      navigator.pop(module);
+      return;
+    }
+    Navigator.pop(context, module);
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final sorted = [...modules]..sort((a, b) {
-      final byName = a.name.compareTo(b.name);
-      return byName != 0 ? byName : a.id.compareTo(b.id);
+    final rows = [
+      for (final module in widget.modules)
+        _InstalledRow(module, _stateOf(module), widget.onlineVersions[module.id]),
+    ];
+    // 统计：线上有记录（含可更新）算已上传，线上没有算未上传。
+    final uploadedCount = rows.where((r) => r.state != _UploadState.none).length;
+    final missingCount = rows.length - uploadedCount;
+    final visible = [
+      ...rows.where((r) => !_onlyMissing || r.state == _UploadState.none),
+    ];
+    const rank = {
+      _UploadState.none: 0,
+      _UploadState.outdated: 1,
+      _UploadState.uploaded: 2,
+    };
+    visible.sort((a, b) {
+      final byState = rank[a.state]!.compareTo(rank[b.state]!);
+      if (byState != 0) return byState;
+      final byName = a.module.name.compareTo(b.module.name);
+      return byName != 0 ? byName : a.module.id.compareTo(b.module.id);
     });
+
     return Dialog.fullscreen(
       child: Scaffold(
         appBar: AppBar(
@@ -788,29 +888,74 @@ class _InstalledModulePicker extends StatelessWidget {
           ],
         ),
         body: SafeArea(
-          child: ListView.separated(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            itemCount: sorted.length,
-            separatorBuilder: (_, _) => const Divider(height: 1),
-            itemBuilder: (context, index) {
-              final module = sorted[index];
-              return ListTile(
-                leading: const Icon(Icons.extension_rounded),
-                title: Text(
-                  module.name.isEmpty ? module.id : module.name,
-                  style: const TextStyle(fontWeight: FontWeight.w600),
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        tr('本机 {0} · 已上传 {1} · 未上传 {2}', [
+                          rows.length,
+                          uploadedCount,
+                          missingCount,
+                        ]),
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                    ),
+                    FilterChip(
+                      label: Text(tr('只看未上传')),
+                      selected: _onlyMissing,
+                      onSelected: (value) =>
+                          setState(() => _onlyMissing = value),
+                    ),
+                  ],
                 ),
-                subtitle: Text(
-                  '${module.adult ? tr('限制') : tr('普通')}  ·  ${module.id}${module.version.isEmpty ? '' : '  ·  v${module.version}'}',
+              ),
+              Expanded(
+                child: ListView.separated(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  itemCount: visible.length,
+                  separatorBuilder: (_, _) => const Divider(height: 1),
+                  itemBuilder: (context, index) {
+                    final row = visible[index];
+                    final module = row.module;
+                    late final String status;
+                    late final IconData icon;
+                    late final Color? color;
+                    switch (row.state) {
+                      case _UploadState.none:
+                        status = tr('未上传');
+                        icon = Icons.cloud_upload_outlined;
+                        color = theme.colorScheme.primary;
+                      case _UploadState.outdated:
+                        status = '${tr('可更新')} v${row.onlineVersion}→v${module.version}';
+                        icon = Icons.system_update_alt_rounded;
+                        color = Colors.orange;
+                      case _UploadState.uploaded:
+                        status = tr('已上传');
+                        icon = Icons.check_circle_outline;
+                        color = theme.disabledColor;
+                    }
+                    return ListTile(
+                      leading: const Icon(Icons.extension_rounded),
+                      title: Text(
+                        module.name.isEmpty ? module.id : module.name,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: Text(
+                        '${module.adult ? tr('限制') : tr('普通')}  ·  ${module.id}'
+                        '${module.version.isEmpty ? '' : '  ·  v${module.version}'}'
+                        '  ·  $status',
+                      ),
+                      trailing: Icon(icon, size: 20, color: color),
+                      onTap: () => _pick(module, row.state),
+                    );
+                  },
                 ),
-                trailing: Icon(
-                  Icons.cloud_upload_outlined,
-                  size: 20,
-                  color: theme.colorScheme.primary,
-                ),
-                onTap: () => Navigator.pop(context, module),
-              );
-            },
+              ),
+            ],
           ),
         ),
       ),

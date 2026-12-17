@@ -324,6 +324,69 @@ func TestManageUploadInstalledModule(t *testing.T) {
 	})
 }
 
+func TestManageUploadDuplicateIsSkipped(t *testing.T) {
+	withGithubMock(t, func(engine *nativeEngine, m *githubMock) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		zipData := testModuleZip(t, "demo", "1.2")
+		file := writeTempModule(t, zipData)
+
+		first, err := engine.manageUploadModule(ctx, "tok", file)
+		if err != nil {
+			t.Fatalf("first upload failed: %v", err)
+		}
+		if first["duplicate"] != false {
+			t.Fatalf("first upload should not be duplicate: %v", first["duplicate"])
+		}
+		if len(m.modules) != 1 {
+			t.Fatalf("expected 1 index entry after first upload, got %d", len(m.modules))
+		}
+
+		// 一模一样的模块再传一次：应标记 duplicate，索引条目数不变。
+		same, err := engine.manageUploadModule(ctx, "tok", file)
+		if err != nil {
+			t.Fatalf("duplicate upload failed: %v", err)
+		}
+		if same["duplicate"] != true {
+			t.Errorf("second identical upload should be duplicate: %v", same)
+		}
+		if len(m.modules) != 1 {
+			t.Errorf("duplicate upload must not append index, got %d entries", len(m.modules))
+		}
+
+		// 同版本但 main.js 内容有变：应原地替换，索引仍只有 1 条。
+		manifest, _ := json.Marshal(map[string]any{
+			"id": "demo", "name": "测试模块", "version": "1.2",
+			"description": "演示", "api": moduleAPIVersion, "adult": true,
+		})
+		var buffer bytes.Buffer
+		archive := zip.NewWriter(&buffer)
+		for name, data := range map[string][]byte{moduleManifest: manifest, moduleEntry: []byte("console.log('changed');")} {
+			writer, err := archive.Create(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := writer.Write(data); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := archive.Close(); err != nil {
+			t.Fatal(err)
+		}
+		changedFile := writeTempModule(t, buffer.Bytes())
+		updated, err := engine.manageUploadModule(ctx, "tok", changedFile)
+		if err != nil {
+			t.Fatalf("changed upload failed: %v", err)
+		}
+		if updated["duplicate"] != false {
+			t.Errorf("changed content should not be duplicate: %v", updated["duplicate"])
+		}
+		if len(m.modules) != 1 {
+			t.Errorf("same id+version should replace in place, got %d entries", len(m.modules))
+		}
+	})
+}
+
 func TestManageSetVisibility(t *testing.T) {
 	withGithubMock(t, func(engine *nativeEngine, m *githubMock) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

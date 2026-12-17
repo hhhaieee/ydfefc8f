@@ -370,8 +370,32 @@ func (engine *nativeEngine) manageUploadInstalledModule(ctx context.Context, tok
 	return engine.uploadModuleBytes(ctx, token, manifestBytes, codeBytes)
 }
 
+// findModuleVersion 返回索引里同 id + 同版本条目的下标，不存在返回 -1。
+func findModuleVersion(entries []moduleIndexEntry, id, version string) int {
+	for i := range entries {
+		if entries[i].ID == id && entries[i].Version == version {
+			return i
+		}
+	}
+	return -1
+}
+
+// sameModuleHashes 判断两次上传的文件内容（sha256）是否完全一致。
+func sameModuleHashes(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for name, sum := range a {
+		if b[name] != sum {
+			return false
+		}
+	}
+	return true
+}
+
 // uploadModuleBytes 是上传的公共实现：校验 manifest、校验 Token、把两个文件推送到单仓库并追加索引。
 // 入参是 manifest.json 与 main.js 的原始字节，来源可以是 zip，也可以是本机已安装模块目录。
+// 同 id + 同版本且内容一致时不重复写入；同版本内容有变则原地替换该条索引，避免 index.json 累积冗余记录。
 func (engine *nativeEngine) uploadModuleBytes(ctx context.Context, token string, manifestBytes, codeBytes []byte) (map[string]any, error) {
 	var manifest manageManifest
 	if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
@@ -416,6 +440,28 @@ func (engine *nativeEngine) uploadModuleBytes(ctx context.Context, token string,
 	}
 	modulePath := "modules/" + manifest.ID
 	branch := "main"
+	// 构造新校验值，用于与已有记录比对。
+	newHashes := map[string]string{
+		moduleManifest: sha256Hex(manifestBytes),
+		moduleEntry:    sha256Hex(codeBytes),
+	}
+	found := findModuleVersion(index.Modules, manifest.ID, manifest.Version)
+	if found >= 0 && sameModuleHashes(index.Modules[found].SHA256, newHashes) {
+		// 内容完全一致：文件与索引都不必重写，直接返回当前快照并标记 duplicate。
+		result := map[string]any{
+			"id":        manifest.ID,
+			"name":      strings.TrimSpace(manifest.Name),
+			"version":   manifest.Version,
+			"path":      modulePath,
+			"repo":      baibaoManageIndexRepo,
+			"created":   false,
+			"duplicate": true,
+		}
+		for key, value := range indexSnapshot(index) {
+			result[key] = value
+		}
+		return result, nil
+	}
 	if err := githubPutFile(ctx, client, token, baibaoManageIndexRepo, modulePath+"/"+moduleManifest, branch, manifestBytes); err != nil {
 		return nil, fmt.Errorf("上传 manifest.json 失败：%w", err)
 	}
@@ -423,7 +469,7 @@ func (engine *nativeEngine) uploadModuleBytes(ctx context.Context, token string,
 		return nil, fmt.Errorf("上传 main.js 失败：%w", err)
 	}
 
-	// 追加索引记录（同一个 id 保留多条，App 只认最高版本）。
+	// 索引记录：同 id + 同版本原地替换，不同版本才追加，避免 index.json 累积冗余记录。
 	// Repo 仍填索引仓库以保持字段完整，Path 指向模块目录；Tag 留空由 path 模式标识。
 	entry := moduleIndexEntry{
 		ID:          manifest.ID,
@@ -434,15 +480,16 @@ func (engine *nativeEngine) uploadModuleBytes(ctx context.Context, token string,
 		Adult:       manifest.Adult,
 		Repo:        baibaoManageIndexRepo,
 		Path:        modulePath,
-		SHA256: map[string]string{
-			moduleManifest: sha256Hex(manifestBytes),
-			moduleEntry:    sha256Hex(codeBytes),
-		},
+		SHA256:      newHashes,
 	}
 	if !entry.usable() {
 		return nil, errors.New("模块信息不完整，无法写入索引")
 	}
-	index.Modules = append(index.Modules, entry)
+	if found >= 0 {
+		index.Modules[found] = entry
+	} else {
+		index.Modules = append(index.Modules, entry)
+	}
 	indexRaw, err := json.MarshalIndent(index, "", "  ")
 	if err != nil {
 		return nil, errors.New("生成索引文件失败")
@@ -453,12 +500,13 @@ func (engine *nativeEngine) uploadModuleBytes(ctx context.Context, token string,
 	_ = indexSHA // 由 githubPutFile 内部读取最新 sha，避免并发冲突。
 
 	result := map[string]any{
-		"id":      entry.ID,
-		"name":    entry.Name,
-		"version": entry.Version,
-		"path":    modulePath,
-		"repo":    baibaoManageIndexRepo,
-		"created": true,
+		"id":        entry.ID,
+		"name":      entry.Name,
+		"version":   entry.Version,
+		"path":      modulePath,
+		"repo":      baibaoManageIndexRepo,
+		"created":   found < 0,
+		"duplicate": false,
 	}
 	for key, value := range indexSnapshot(index) {
 		result[key] = value
