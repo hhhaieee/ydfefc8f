@@ -11,6 +11,34 @@ ModuleIndexEntry entry(
 }) => ModuleIndexEntry(id: id, name: '示例', version: version, bundled: bundled);
 
 void main() {
+  test('two-part and three-part versions compare by numeric segments', () {
+    const installedChaoliu =
+        SourceModule(id: 'chaoliu', name: '潮流AV', version: '1.11');
+    // 旧仓库的 1.0.9 不能误判成比 1.11 新。
+    expect(
+      availableModuleUpdates([installedChaoliu], [entry('1.0.9', id: 'chaoliu')], {}),
+      isEmpty,
+    );
+    // 1.11.0 与 1.11 视为相同版本，不提示更新。
+    expect(
+      availableModuleUpdates([installedChaoliu], [entry('1.11.0', id: 'chaoliu')], {}),
+      isEmpty,
+    );
+    // 真正更高的 1.12.0 仍要提示。
+    expect(
+      availableModuleUpdates([installedChaoliu], [entry('1.12.0', id: 'chaoliu')], {})
+          .single
+          .latest
+          .version,
+      '1.12.0',
+    );
+    // 非法版本号一律不提示更新。
+    expect(
+      availableModuleUpdates([installedChaoliu], [entry('v1.12', id: 'chaoliu')], {}),
+      isEmpty,
+    );
+  });
+
   test('only installed healthy modules with newer versions are offered', () {
     expect(availableModuleUpdates([installed], [entry('1.0.0')], {}), isEmpty);
     expect(availableModuleUpdates([installed], [entry('0.9.9')], {}), isEmpty);

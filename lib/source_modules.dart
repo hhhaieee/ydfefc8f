@@ -78,19 +78,29 @@ class ModuleStore {
 }
 
 bool isNewerModuleVersion(String latest, String installed) {
+  // 版本号允许 1~4 段数字（如 1.11 与 1.11.0 视为相同），缺失段按 0 对齐。
+  // 任何一段无法解析为非负整数即视为非法版本：非法版本一律不提示更新，
+  // 避免把「1.0.9」错判成比「1.11」更新。
   List<int>? parse(String version) {
-    final parts = version.split('.').map(int.tryParse).toList();
-    return parts.length == 3 && !parts.contains(null)
-        ? parts.cast<int>()
-        : null;
+    final parts = version.trim().split('.');
+    if (parts.isEmpty || parts.length > 4) return null;
+    final result = <int>[];
+    for (final part in parts) {
+      final number = int.tryParse(part.trim());
+      if (number == null || number < 0) return null;
+      result.add(number);
+    }
+    return result;
   }
 
   final next = parse(latest);
   final current = parse(installed);
-  if (next == null) return false;
-  if (current == null) return latest != installed;
-  for (var index = 0; index < 3; index++) {
-    if (next[index] != current[index]) return next[index] > current[index];
+  if (next == null || current == null) return false;
+  final width = next.length > current.length ? next.length : current.length;
+  for (var index = 0; index < width; index++) {
+    final a = index < next.length ? next[index] : 0;
+    final b = index < current.length ? current[index] : 0;
+    if (a != b) return a > b;
   }
   return false;
 }

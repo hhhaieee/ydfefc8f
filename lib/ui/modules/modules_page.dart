@@ -81,7 +81,8 @@ class _ModulesPageState extends State<ModulesPage>
   bool _batchMode = false;
   final Set<String> _selected = {};
   int _lastTabIndex = 0;
-  // 百宝袋：每次切换到该 tab 都要重新验证密码，验证通过才展示模块。
+  // 百宝袋：本次 App 运行内只需验证一次密码。该字段是内存态，
+  // App 重启（或重建页面）后回到 false，因此重启后仍需重新输入。
   bool _baibaoUnlocked = false;
 
   LocalStore get _store => widget.store;
@@ -121,10 +122,9 @@ class _ModulesPageState extends State<ModulesPage>
       _selected.clear();
       if (_tabs.index > _tabIndexAdult) _batchMode = false;
     }
-    // 百宝袋每次进入都要重新验证：离开即上锁，进入时弹密码框。
-    if (_tabs.index != _tabIndexBaibao) {
-      _baibaoUnlocked = false;
-    } else {
+    // 百宝袋：本次运行内只验证一次。离开不再上锁，回来也不重复弹密码；
+    // 只有尚未解锁时进入才验证。重启 App 后内存态复位为 false，自然需重新输入。
+    if (_tabs.index == _tabIndexBaibao && !_baibaoUnlocked) {
       unawaited(_verifyBaibao());
     }
     setState(() {});
@@ -141,8 +141,8 @@ class _ModulesPageState extends State<ModulesPage>
       },
     );
     if (!mounted) return;
-    // 只有仍停留在百宝袋 tab 时才解锁，避免验证期间用户已切走。
-    setState(() => _baibaoUnlocked = ok && _tabs.index == _tabIndexBaibao);
+    // 密码正确即解锁，并在本次 App 运行内保持；重启后内存态复位才需重新输入。
+    if (ok) setState(() => _baibaoUnlocked = true);
   }
 
   Future<void> _refresh() async {
@@ -224,6 +224,10 @@ class _ModulesPageState extends State<ModulesPage>
       await _repository.prepareModule(
         indexed: entry.id,
         bundled: entry.bundled,
+        // 百宝袋优先：更新一个来自百宝袋的模块时，必须从百宝袋下载，
+        // 不能用 id 去旧的在线仓库找同名模块（否则会装回 1.0.9 旧版）。
+        baibao: (_baibaoIndex?.entries ?? const <ModuleIndexEntry>[])
+            .any((candidate) => candidate.id == entry.id),
       ),
     ),
   );
@@ -613,11 +617,23 @@ class _ModulesPageState extends State<ModulesPage>
           .toList();
     }
     final enabled = _canInstall;
+    // 更新比对以「百宝袋」为权威来源：用户的模块都从百宝袋安装，
+    // 旧的在线仓库索引里同名模块版本陈旧（如 chaoliu 仍是 1.0.9），
+    // 先载入旧索引兜底，再用百宝袋记录覆盖同 id，避免误报过期更新。
     final latest = <String, ModuleIndexEntry>{};
     for (final entry in _index?.entries ?? const <ModuleIndexEntry>[]) {
       final current = latest[entry.id];
       if (current == null ||
           isNewerModuleVersion(entry.version, current.version)) {
+        latest[entry.id] = entry;
+      }
+    }
+    for (final entry in _baibaoIndex?.entries ?? const <ModuleIndexEntry>[]) {
+      final current = latest[entry.id];
+      if (current == null ||
+          isNewerModuleVersion(entry.version, current.version) ||
+          // 同版本时百宝袋优先（它是用户实际安装来源，下载路径也不同）。
+          (entry.version == current.version && !current.bundled)) {
         latest[entry.id] = entry;
       }
     }
