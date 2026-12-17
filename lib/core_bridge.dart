@@ -214,6 +214,13 @@ abstract class AppRepository {
   Future<void> uninstallModule(String id) async =>
       throw AppFailure(tr('当前环境不支持卸载模块'));
   Future<bool> updateBundledModules() async => false;
+  // 百宝袋自助管理：用用户自己的 GitHub Token 验证、上传、下架模块。
+  Future<Map<String, dynamic>> manageVerifyToken(String token) async =>
+      throw AppFailure(tr('当前环境不支持管理模块'));
+  Future<Map<String, dynamic>> manageUploadModule(String token, String file) async =>
+      throw AppFailure(tr('当前环境不支持管理模块'));
+  Future<Map<String, dynamic>> manageRemoveModule(String token, String id) async =>
+      throw AppFailure(tr('当前环境不支持管理模块'));
   Map<String, int> missingSourceDownloads() => const {};
   Future<List<String>> suggestions(String source, String query) async =>
       const [];
@@ -1176,6 +1183,23 @@ class NativeRepository extends AppRepository {
     }
     return false;
   }
+
+  @override
+  Future<Map<String, dynamic>> manageVerifyToken(String token) async =>
+      Map<String, dynamic>.from(
+          await _call({'action': 'manageVerifyToken', 'token': token}));
+
+  @override
+  Future<Map<String, dynamic>> manageUploadModule(
+          String token, String file) async =>
+      Map<String, dynamic>.from(await _call(
+          {'action': 'manageUploadModule', 'token': token, 'file': file}));
+
+  @override
+  Future<Map<String, dynamic>> manageRemoveModule(
+          String token, String id) async =>
+      Map<String, dynamic>.from(await _call(
+          {'action': 'manageRemoveModule', 'token': token, 'source': id}));
 
   @override
   Map<String, int> missingSourceDownloads() {

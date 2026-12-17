@@ -18,6 +18,7 @@ import '../app_scope.dart';
 import '../settings/settings_rows.dart';
 import '../users/password_dialog.dart';
 import 'module_install.dart';
+import 'baibao_manager.dart';
 import '../settings/source_account_view.dart';
 import '../widgets/bar_button.dart';
 import '../widgets/focus_ring.dart';
@@ -178,6 +179,22 @@ class _ModulesPageState extends State<ModulesPage>
       if (mounted) setState(() => _baibaoIndex = index);
     } catch (failure) {
       if (mounted) setState(() => _baibaoIndexError = '$failure');
+    }
+  }
+
+  Future<void> _manageBaibao() async {
+    final index = _baibaoIndex;
+    if (index == null) {
+      _show(tr('百宝袋索引尚未加载，请稍后重试'));
+      return;
+    }
+    final changed = await showBaibaoManager(
+      context,
+      repository: _repository,
+      index: index,
+    );
+    if (changed == true && mounted) {
+      await _loadBaibaoIndex();
     }
   }
 
@@ -717,6 +734,17 @@ class _ModulesPageState extends State<ModulesPage>
     ];
     final warning = _baibaoIndex?.warning ?? '';
     return _list([
+      SettingsCard(
+        children: [
+          SettingsTile(
+            icon: Icons.admin_panel_settings_rounded,
+            title: tr('管理百宝袋'),
+            subtitle: tr('用你自己的 GitHub Token 上传或下架模块'),
+            enabled: enabled,
+            onTap: enabled ? () => unawaited(_manageBaibao()) : null,
+          ),
+        ],
+      ),
       if (warning.isNotEmpty) _Note(warning),
       if (enabled && entries.isNotEmpty)
         SettingsCard(

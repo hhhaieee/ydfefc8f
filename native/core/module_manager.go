@@ -1,0 +1,475 @@
+package core
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// 百宝袋管理：用用户自己的 GitHub Token 通过 GitHub REST API 上传/下架模块。
+// 所有请求都带 Bearer Token，Token 只在单次请求内使用，不落盘、不写日志。
+const (
+	githubAPIBase         = "https://api.github.com"
+	baibaoManageIndexRepo = "hhhaieee/l7yw8eyh3"
+	githubAPIBytes        = 8 << 20
+)
+
+// githubAPIBaseOverride 仅用于单元测试替换 base 地址。
+var githubAPIBaseOverride = ""
+
+func githubBase() string {
+	if githubAPIBaseOverride != "" {
+		return strings.TrimRight(githubAPIBaseOverride, "/")
+	}
+	return githubAPIBase
+}
+
+// githubClient 使用应用配置的代理，但不套用站源浏览器 transport，避免干扰 API 请求。
+func (engine *nativeEngine) githubClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	transport.ResponseHeaderTimeout = 20 * time.Second
+	if engine.downloader != nil && engine.downloader.proxyRouter != nil {
+		transport.Proxy = engine.downloader.proxyRouter.proxy
+	}
+	return &http.Client{Transport: transport, Timeout: 90 * time.Second}
+}
+
+// githubRequest 发起一次 GitHub API 请求，返回响应体与 HTTP 状态码。
+// 非 2xx 不算错误（由调用方按状态码处理），仅网络/编码失败返回 error。
+func githubRequest(ctx context.Context, client *http.Client, token, method, endpoint string, payload any) ([]byte, int, error) {
+	var body io.Reader
+	if payload != nil {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return nil, 0, err
+		}
+		body = strings.NewReader(string(raw))
+	}
+	address := githubBase() + endpoint
+	request, err := http.NewRequestWithContext(ctx, method, address, body)
+	if err != nil {
+		return nil, 0, err
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("Accept", "application/vnd.github+json")
+	request.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	request.Header.Set("User-Agent", "DuanjuClient")
+	if payload != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer response.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(response.Body, githubAPIBytes+1))
+	if err != nil {
+		return nil, response.StatusCode, err
+	}
+	if len(raw) > githubAPIBytes {
+		return nil, response.StatusCode, errors.New("GitHub 返回的数据过大")
+	}
+	return raw, response.StatusCode, nil
+}
+
+func githubStatusError(status int, body []byte) error {
+	var parsed struct {
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal(body, &parsed)
+	message := strings.TrimSpace(parsed.Message)
+	if message != "" && len(message) > 160 {
+		message = message[:160]
+	}
+	if message == "" {
+		message = http.StatusText(status)
+	}
+	return fmt.Errorf("GitHub API %d：%s", status, message)
+}
+
+// normalizeModuleTag 把 manifest 的版本号规范成三段式 tag：vX.Y.Z。
+func normalizeModuleTag(version string) (string, bool) {
+	parts := strings.Split(strings.TrimSpace(version), ".")
+	if len(parts) == 0 || len(parts) > 3 {
+		return "", false
+	}
+	numbers := make([]int, 3)
+	for i := 0; i < len(parts); i++ {
+		value, err := strconv.Atoi(strings.TrimSpace(parts[i]))
+		if err != nil || value < 0 {
+			return "", false
+		}
+		numbers[i] = value
+	}
+	return fmt.Sprintf("v%d.%d.%d", numbers[0], numbers[1], numbers[2]), true
+}
+
+func randomRepoName() string {
+	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+	buffer := make([]byte, 8)
+	if _, err := rand.Read(buffer); err != nil {
+		return fmt.Sprintf("m%08x", time.Now().UnixNano())
+	}
+	for i, b := range buffer {
+		buffer[i] = alphabet[int(b)%len(alphabet)]
+	}
+	return string(buffer)
+}
+
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+type githubIndexDoc struct {
+	Format  int                `json:"format"`
+	Modules []moduleIndexEntry `json:"modules"`
+}
+
+// githubGetIndex 读取索引仓的 index.json，返回解析后的索引与 blob sha（PUT 时需要）。
+func githubGetIndex(ctx context.Context, client *http.Client, token, repo string) (githubIndexDoc, string, error) {
+	doc := githubIndexDoc{Format: moduleIndexFormat, Modules: []moduleIndexEntry{}}
+	body, status, err := githubRequest(ctx, client, token, http.MethodGet,
+		"/repos/"+repo+"/contents/index.json", nil)
+	if err != nil {
+		return doc, "", err
+	}
+	if status < 200 || status >= 300 {
+		return doc, "", githubStatusError(status, body)
+	}
+	var meta struct {
+		Content  string `json:"content"`
+		Encoding string `json:"encoding"`
+		SHA      string `json:"sha"`
+	}
+	if err := json.Unmarshal(body, &meta); err != nil {
+		return doc, "", errors.New("索引文件响应格式无效")
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(meta.Content, "\n", ""))
+	if err != nil {
+		return doc, "", errors.New("索引文件内容无法解码")
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return doc, "", errors.New("索引文件格式无效")
+	}
+	if doc.Modules == nil {
+		doc.Modules = []moduleIndexEntry{}
+	}
+	return doc, meta.SHA, nil
+}
+
+// githubPutFile 写入（新建或更新）仓库里的一个文件；会先查现有文件的 sha。
+func githubPutFile(ctx context.Context, client *http.Client, token, repo, filePath, branch string, content []byte) error {
+	metaBody, status, err := githubRequest(ctx, client, token, http.MethodGet,
+		"/repos/"+repo+"/contents/"+filePath, nil)
+	if err != nil {
+		return err
+	}
+	existingSHA := ""
+	if status == http.StatusOK {
+		var meta struct {
+			SHA string `json:"sha"`
+		}
+		if json.Unmarshal(metaBody, &meta) == nil {
+			existingSHA = meta.SHA
+		}
+	} else if status != http.StatusNotFound {
+		return githubStatusError(status, metaBody)
+	}
+	payload := map[string]any{
+		"message": "manage module",
+		"content": base64.StdEncoding.EncodeToString(content),
+		"branch":  branch,
+	}
+	if existingSHA != "" {
+		payload["sha"] = existingSHA
+	}
+	body, status, err := githubRequest(ctx, client, token, http.MethodPut,
+		"/repos/"+repo+"/contents/"+filePath, payload)
+	if err != nil {
+		return err
+	}
+	if status < 200 || status >= 300 {
+		return githubStatusError(status, body)
+	}
+	return nil
+}
+
+// githubDefaultBranch 读取仓库默认分支名。
+func githubDefaultBranch(ctx context.Context, client *http.Client, token, repo string) (string, error) {
+	body, status, err := githubRequest(ctx, client, token, http.MethodGet, "/repos/"+repo, nil)
+	if err != nil {
+		return "", err
+	}
+	if status < 200 || status >= 300 {
+		return "", githubStatusError(status, body)
+	}
+	var info struct {
+		DefaultBranch string `json:"default_branch"`
+	}
+	if json.Unmarshal(body, &info) != nil || info.DefaultBranch == "" {
+		return "main", nil
+	}
+	return info.DefaultBranch, nil
+}
+
+// manageVerifyToken 验证 Token 是否有效，并返回登录名。
+func (engine *nativeEngine) manageVerifyToken(ctx context.Context, token string) (map[string]any, error) {
+	if strings.TrimSpace(token) == "" {
+		return nil, errors.New("请先填写 GitHub Token")
+	}
+	client := engine.githubClient()
+	body, status, err := githubRequest(ctx, client, token, http.MethodGet, "/user", nil)
+	if err != nil {
+		return nil, errors.New("无法连接 GitHub，请检查网络或代理")
+	}
+	if status < 200 || status >= 300 {
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			return nil, errors.New("Token 无效或权限不足，需要勾选 repo 权限")
+		}
+		return nil, githubStatusError(status, body)
+	}
+	var user struct {
+		Login string `json:"login"`
+	}
+	if json.Unmarshal(body, &user) != nil || strings.TrimSpace(user.Login) == "" {
+		return nil, errors.New("无法读取 GitHub 账号信息")
+	}
+	return map[string]any{"login": user.Login}, nil
+}
+
+type manageManifest struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Version     string `json:"version"`
+	Description string `json:"description"`
+	API         int    `json:"api"`
+	Adult       bool   `json:"adult"`
+}
+
+// manageUploadModule 从用户选择的 zip 里读取模块，推送到 GitHub 并追加索引记录。
+func (engine *nativeEngine) manageUploadModule(ctx context.Context, token, file string) (map[string]any, error) {
+	if strings.TrimSpace(token) == "" {
+		return nil, errors.New("请先填写 GitHub Token")
+	}
+	raw, err := readModulePackage(file)
+	if err != nil {
+		return nil, err
+	}
+	manifestBytes, codeBytes, err := modulePackageFiles(raw)
+	if err != nil {
+		return nil, err
+	}
+	var manifest manageManifest
+	if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
+		return nil, errors.New("manifest.json 格式无效")
+	}
+	if !moduleIDPattern.MatchString(manifest.ID) {
+		return nil, errors.New("模块 id 格式无效（只可用小写字母、数字、下划线、连字符）")
+	}
+	if manifest.API != moduleAPIVersion {
+		return nil, fmt.Errorf("模块 api 版本应为 %d", moduleAPIVersion)
+	}
+	tag, ok := normalizeModuleTag(manifest.Version)
+	if !ok {
+		return nil, errors.New("版本号格式无效，应为 X.Y.Z（如 1.0.0）")
+	}
+
+	client := engine.githubClient()
+
+	// 先确认 Token 能拿到登录名（顺带校验权限）。
+	userBody, status, err := githubRequest(ctx, client, token, http.MethodGet, "/user", nil)
+	if err != nil {
+		return nil, errors.New("无法连接 GitHub，请检查网络或代理")
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return nil, errors.New("Token 无效或权限不足，需要勾选 repo 权限")
+	}
+	if status < 200 || status >= 300 {
+		return nil, githubStatusError(status, userBody)
+	}
+	var user struct {
+		Login string `json:"login"`
+	}
+	if json.Unmarshal(userBody, &user) != nil || strings.TrimSpace(user.Login) == "" {
+		return nil, errors.New("无法读取 GitHub 账号信息")
+	}
+
+	// 读取当前索引，决定复用已有模块仓库还是新建。
+	index, indexSHA, err := githubGetIndex(ctx, client, token, baibaoManageIndexRepo)
+	if err != nil {
+		return nil, err
+	}
+	repo := ""
+	for _, entry := range index.Modules {
+		if entry.ID == manifest.ID && strings.TrimSpace(entry.Repo) != "" {
+			repo = entry.Repo
+			break
+		}
+	}
+	created := false
+	if repo == "" {
+		name := randomRepoName()
+		createBody, status, err := githubRequest(ctx, client, token, http.MethodPost, "/user/repos", map[string]any{
+			"name":         name,
+			"description":  "",
+			"homepage":     "",
+			"private":      false,
+			"auto_init":    true,
+			"has_issues":   false,
+			"has_projects": false,
+			"has_wiki":     false,
+		})
+		if err != nil {
+			return nil, errors.New("无法创建模块仓库，请检查网络")
+		}
+		if status < 200 || status >= 300 {
+			return nil, githubStatusError(status, createBody)
+		}
+		var createdRepo struct {
+			FullName string `json:"full_name"`
+		}
+		if json.Unmarshal(createBody, &createdRepo) != nil || strings.TrimSpace(createdRepo.FullName) == "" {
+			return nil, errors.New("创建仓库后无法读取仓库信息")
+		}
+		repo = createdRepo.FullName
+		created = true
+	}
+
+	branch, err := githubDefaultBranch(ctx, client, token, repo)
+	if err != nil {
+		return nil, err
+	}
+	if err := githubPutFile(ctx, client, token, repo, moduleManifest, branch, manifestBytes); err != nil {
+		return nil, fmt.Errorf("上传 manifest.json 失败：%w", err)
+	}
+	if err := githubPutFile(ctx, client, token, repo, moduleEntry, branch, codeBytes); err != nil {
+		return nil, fmt.Errorf("上传 main.js 失败：%w", err)
+	}
+
+	// 取分支最新 commit，打上与版本号对应的 tag。
+	refBody, status, err := githubRequest(ctx, client, token, http.MethodGet,
+		"/repos/"+repo+"/git/ref/heads/"+branch, nil)
+	if err != nil {
+		return nil, err
+	}
+	if status < 200 || status >= 300 {
+		return nil, githubStatusError(status, refBody)
+	}
+	var ref struct {
+		Object struct {
+			SHA string `json:"sha"`
+		} `json:"object"`
+	}
+	if json.Unmarshal(refBody, &ref) != nil || ref.Object.SHA == "" {
+		return nil, errors.New("无法读取仓库最新提交")
+	}
+	tagBody, status, err := githubRequest(ctx, client, token, http.MethodPost,
+		"/repos/"+repo+"/git/refs", map[string]any{
+			"ref": "refs/tags/" + tag,
+			"sha": ref.Object.SHA,
+		})
+	if err != nil {
+		return nil, err
+	}
+	if status >= 300 && status != http.StatusUnprocessableEntity {
+		return nil, githubStatusError(status, tagBody)
+	}
+	// 422 表示 tag 已存在：只要版本更高就允许覆盖式复用（tag 仍指向最新提交需更新）。
+	if status == http.StatusUnprocessableEntity {
+		_, status, err = githubRequest(ctx, client, token, http.MethodPatch,
+			"/repos/"+repo+"/git/refs/tags/"+tag, map[string]any{
+				"sha":   ref.Object.SHA,
+				"force": true,
+			})
+		if err != nil {
+			return nil, err
+		}
+		if status < 200 || status >= 300 {
+			return nil, errors.New("打 tag 失败：该版本号已存在且无法更新")
+		}
+	}
+
+	// 追加索引记录（同一个 id 保留多条，App 只认最高版本）。
+	entry := moduleIndexEntry{
+		ID:          manifest.ID,
+		Name:        strings.TrimSpace(manifest.Name),
+		Version:     manifest.Version,
+		Description: manifest.Description,
+		API:         manifest.API,
+		Adult:       manifest.Adult,
+		Repo:        repo,
+		Tag:         tag,
+		SHA256: map[string]string{
+			moduleManifest: sha256Hex(manifestBytes),
+			moduleEntry:    sha256Hex(codeBytes),
+		},
+	}
+	if !entry.usable() {
+		return nil, errors.New("模块信息不完整，无法写入索引")
+	}
+	index.Modules = append(index.Modules, entry)
+	indexRaw, err := json.MarshalIndent(index, "", "  ")
+	if err != nil {
+		return nil, errors.New("生成索引文件失败")
+	}
+	if err := githubPutFile(ctx, client, token, baibaoManageIndexRepo, "index.json", "main", indexRaw); err != nil {
+		return nil, fmt.Errorf("更新索引失败：%w", err)
+	}
+	_ = indexSHA // 由 githubPutFile 内部读取最新 sha，避免并发冲突。
+
+	return map[string]any{
+		"id":      entry.ID,
+		"name":    entry.Name,
+		"version": entry.Version,
+		"tag":     tag,
+		"repo":    repo,
+		"created": created,
+	}, nil
+}
+
+// manageRemoveModule 从索引里下架一个模块的所有版本（不删除仓库）。
+func (engine *nativeEngine) manageRemoveModule(ctx context.Context, token, id string) (map[string]any, error) {
+	if strings.TrimSpace(token) == "" {
+		return nil, errors.New("请先填写 GitHub Token")
+	}
+	if !moduleIDPattern.MatchString(id) {
+		return nil, errors.New("模块 id 格式无效")
+	}
+	client := engine.githubClient()
+	index, _, err := githubGetIndex(ctx, client, token, baibaoManageIndexRepo)
+	if err != nil {
+		return nil, err
+	}
+	kept := make([]moduleIndexEntry, 0, len(index.Modules))
+	for _, entry := range index.Modules {
+		if entry.ID != id {
+			kept = append(kept, entry)
+		}
+	}
+	removed := len(index.Modules) - len(kept)
+	if removed == 0 {
+		return nil, fmt.Errorf("索引里没有模块 %s", id)
+	}
+	index.Modules = kept
+	indexRaw, err := json.MarshalIndent(index, "", "  ")
+	if err != nil {
+		return nil, errors.New("生成索引文件失败")
+	}
+	if err := githubPutFile(ctx, client, token, baibaoManageIndexRepo, "index.json", "main", indexRaw); err != nil {
+		return nil, fmt.Errorf("更新索引失败：%w", err)
+	}
+	return map[string]any{"id": id, "removed": removed}, nil
+}

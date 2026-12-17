@@ -361,6 +361,8 @@ func nativeDispatch(input nativeInput) (any, error) {
 	duration := 60 * time.Second
 	if input.Action == "moveDownloads" || input.Action == "deleteAllData" {
 		duration = 10 * time.Minute
+	} else if input.Action == "manageVerifyToken" || input.Action == "manageUploadModule" || input.Action == "manageRemoveModule" {
+		duration = 3 * time.Minute
 	} else if input.Action == "cacheDownloadDanmaku" {
 		duration = 2 * time.Minute
 	} else if input.Action == "danmaku" {
@@ -421,6 +423,12 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.uninstallModule(input.Source)
 	case "updateBundledModules":
 		return engine.updateBundledModules(ctx)
+	case "manageVerifyToken":
+		return engine.manageVerifyToken(ctx, input.Token)
+	case "manageUploadModule":
+		return engine.manageUploadModule(ctx, input.Token, input.File)
+	case "manageRemoveModule":
+		return engine.manageRemoveModule(ctx, input.Token, input.Source)
 	case "sourceDevices":
 		return engine.sourceDevices(ctx, nativeActionSource(input), input.Command == "register")
 	case "soraniAccount", "sourceAccount":
