@@ -10,8 +10,10 @@ import 'package:path_provider/path_provider.dart';
 import '../../app_language.dart';
 import '../../biometric_auth.dart';
 import '../../core_bridge.dart';
+import '../../dynamic_password.dart';
 import '../../local_store.dart';
 import '../../models.dart';
+import '../../password_attempt_guard.dart';
 import '../../source_account.dart';
 import '../../source_modules.dart';
 import '../app_scope.dart';
@@ -37,6 +39,10 @@ class ModulesPage extends StatefulWidget {
 /// 一直保持解锁；切 tab、页面重建都不丢失。杀掉 App 后 Dart 进程结束，值复位为
 /// false，下次启动需重新输入。
 bool _baibaoUnlocked = false;
+
+/// 管理入口可见性：由本机保存且验证通过的 GitHub Token 决定。
+/// 进程内存态，token 变化时同步更新（保存成功/失效/退出）。
+bool _baibaoManagerSignedIn = false;
 
 ModuleIndexEntry? _updateFor(SourceModule module, ModuleIndexEntry? entry) =>
     entry != null &&
@@ -100,6 +106,7 @@ class _ModulesPageState extends State<ModulesPage>
       _refresh();
       _loadIndex();
       _loadBaibaoIndex();
+      _restoreManagerSignIn();
     });
   }
 
@@ -124,27 +131,126 @@ class _ModulesPageState extends State<ModulesPage>
       _selected.clear();
       if (_tabs.index > _tabIndexAdult) _batchMode = false;
     }
-    // 百宝袋：本次运行内只验证一次。离开不再上锁，回来也不重复弹密码；
-    // 只有尚未解锁时进入才验证。重启 App 后内存态复位为 false，自然需重新输入。
+    // 百宝袋：本次运行内只判定一次。离开不再上锁，回来也不重复验证。
+    // 有有效 token 的管理员直接放行（不弹密码）；普通用户才走动态密码门。
     if (_tabs.index == _tabIndexBaibao && !_baibaoUnlocked) {
-      unawaited(_verifyBaibao());
+      unawaited(_enterBaibao());
     }
     setState(() {});
   }
 
-  /// 进入百宝袋时验证密码（固定 fafa）；未通过则保持上锁，看不到任何模块。
+  /// 进入百宝袋的统一门禁：
+  /// - 本机有有效 GitHub Token（管理员）→ 直接放行，不弹密码，管理入口可见；
+  /// - 没有 token 或 token 失效 → 弹密码框：输入当日动态密码为普通查看者，也可现场粘 token 登录。
+  Future<void> _enterBaibao() async {
+    if (!mounted || _baibaoUnlocked) return;
+    // 启动恢复已完成且有效：直接放行，无需重复网络验证。
+    if (_baibaoManagerSignedIn) {
+      if (mounted) setState(() => _baibaoUnlocked = true);
+      return;
+    }
+    // 本机可能保存了 token 但恢复仍在进行，这里独立验证一次。
+    final token = await loadBaibaoToken();
+    if (token.isNotEmpty) {
+      try {
+        await _repository.manageVerifyToken(token);
+        if (!mounted) return;
+        setState(() {
+          _baibaoManagerSignedIn = true;
+          _baibaoUnlocked = true;
+        });
+        return;
+      } catch (_) {
+        // 失效交由 _restoreManagerSignIn 清理；这里按无 token 处理，走密码门。
+      }
+    }
+    if (!mounted) return;
+    await _verifyBaibao();
+  }
+
+  /// 密码框：输入当日动态密码是正常的查看者（看不到管理入口）；
+  /// 粘贴 GitHub Token 则验证通过后置管理登录态，管理入口随之可见。
   Future<void> _verifyBaibao() async {
+    final guard = PasswordAttemptGuard('baibao');
+    final locked = await guard.remainingSeconds();
+    if (!mounted) return;
+    if (locked > 0) {
+      _show(tr('输错次数过多，请 {0} 秒后重试', [locked]));
+      return;
+    }
     final ok = await showPasswordDialog(
       context,
       title: '百宝袋',
       helper: '请输入密码查看插件',
-      onSubmit: (pin) async {
-        if (pin != 'fafa') throw StateError('密码错误');
+      onSubmit: (input) async {
+        // 弹框期间可能已因连续输错触发锁定，每次提交都重新检查，
+        // 防止锁定后输入正确密码绕过。
+        final dialogLocked = await guard.remainingSeconds();
+        if (dialogLocked > 0) {
+          throw StateError(tr('输错次数过多，请 {0} 秒后重试', [dialogLocked]));
+        }
+        final value = input.trim();
+        if (matchesBaibaoPassword(value)) {
+          await guard.reset();
+          return;
+        }
+        // 只有形如 GitHub Token 的输入才走 token 验证；其余一律当密码错误，
+        // 避免向普通用户暴露管理机制。Token 不参与密码试错计数。
+        final looksLikeToken = value.startsWith('ghp_') ||
+            value.startsWith('github_pat_') ||
+            value.startsWith('gho_') ||
+            value.startsWith('ghu_') ||
+            value.startsWith('ghs_') ||
+            value.startsWith('ghr_');
+        if (!looksLikeToken) {
+          final guardState = await guard.recordFailure();
+          if (guardState < 0) {
+            throw StateError(tr('输错次数过多，已锁定 {0} 秒', [-guardState]));
+          }
+          throw StateError(tr('密码错误，还可尝试 {0} 次', [guardState]));
+        }
+        try {
+          await _repository.manageVerifyToken(value);
+        } catch (failure) {
+          throw StateError('Token 验证失败：$failure');
+        }
+        await saveBaibaoToken(value);
+        await guard.reset();
+        _baibaoManagerSignedIn = true;
       },
     );
     if (!mounted) return;
-    // 密码正确即解锁，并在本次 App 运行内保持；重启后内存态复位才需重新输入。
+    // 验证通过即解锁，并在本次 App 运行内保持；重启后内存态复位才需重新输入。
     if (ok) setState(() => _baibaoUnlocked = true);
+  }
+
+  /// 启动时静默恢复管理登录态：本机有 Token 且仍有效则管理入口可见；
+  /// 已失效的 Token 会被清除，入口保持隐藏。
+  Future<void> _restoreManagerSignIn() async {
+    final token = await loadBaibaoToken();
+    if (token.isEmpty) {
+      if (_baibaoManagerSignedIn && mounted) {
+        setState(() => _baibaoManagerSignedIn = false);
+      }
+      return;
+    }
+    try {
+      await _repository.manageVerifyToken(token);
+      if (!_baibaoManagerSignedIn && mounted) {
+        setState(() => _baibaoManagerSignedIn = true);
+      }
+    } catch (failure) {
+      final message = '$failure';
+      if (message.contains('401') ||
+          message.contains('403') ||
+          message.contains('无效') ||
+          message.contains('权限不足')) {
+        await clearBaibaoToken();
+      }
+      if (_baibaoManagerSignedIn && mounted) {
+        setState(() => _baibaoManagerSignedIn = false);
+      }
+    }
   }
 
   Future<void> _refresh() async {
@@ -198,6 +304,8 @@ class _ModulesPageState extends State<ModulesPage>
       installedIds: {for (final module in installed) module.id},
       installedModules: installed,
     );
+    // 管理器里可能退出登录/清除了失效 Token，返回后重新同步入口可见性。
+    await _restoreManagerSignIn();
     if (changed == true && mounted) {
       await _loadBaibaoIndex();
     }
@@ -725,7 +833,7 @@ class _ModulesPageState extends State<ModulesPage>
               ),
               const SizedBox(height: 4),
               FilledButton.icon(
-                onPressed: () => unawaited(_verifyBaibao()),
+                onPressed: () => unawaited(_enterBaibao()),
                 icon: const Icon(Icons.lock_open_rounded),
                 label: const Text('输入密码'),
               ),
@@ -757,17 +865,20 @@ class _ModulesPageState extends State<ModulesPage>
     ];
     final warning = _baibaoIndex?.warning ?? '';
     return _list([
-      SettingsCard(
-        children: [
-          SettingsTile(
-            icon: Icons.admin_panel_settings_rounded,
-            title: tr('管理百宝袋'),
-            subtitle: tr('用你自己的 GitHub Token 上传或下架模块'),
-            enabled: enabled,
-            onTap: enabled ? () => unawaited(_manageBaibao()) : null,
-          ),
-        ],
-      ),
+      // 管理入口仅对已登录（本机保存有效 Token）的管理员可见。
+      // 普通用户输入动态密码进来只看得到常规百宝袋。
+      if (_baibaoManagerSignedIn)
+        SettingsCard(
+          children: [
+            SettingsTile(
+              icon: Icons.admin_panel_settings_rounded,
+              title: tr('管理百宝袋'),
+              subtitle: tr('上传、下架模块并管理内容可见性'),
+              enabled: enabled,
+              onTap: enabled ? () => unawaited(_manageBaibao()) : null,
+            ),
+          ],
+        ),
       if (warning.isNotEmpty) _Note(warning),
       if (enabled && entries.isNotEmpty)
         SettingsCard(

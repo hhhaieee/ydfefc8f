@@ -3,20 +3,47 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../app_language.dart';
 import '../../core_bridge.dart';
+import '../../dynamic_password.dart';
 import '../../source_modules.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/form_text_field.dart';
 import '../widgets/group_card.dart';
 
-/// 百宝袋自助管理面板：用用户自己的 GitHub Token 上传/下架模块。
-/// Token 经本地 SharedPreferences 持久化，仅失效时才清除；不再每次重复输入。
-const _savedTokenKey = 'baibao.github.token';
+/// 百宝袋管理 Token 的本地持久化 key。管理面板与百宝袋页共用同一份 Token。
+const baibaoTokenKey = 'baibao.github.token';
+
+Future<SharedPreferences> _baibaoPrefs() => SharedPreferences.getInstance();
+
+/// 读取已保存的管理 Token；没有或读取失败返回空串。
+Future<String> loadBaibaoToken() async {
+  try {
+    return (await _baibaoPrefs()).getString(baibaoTokenKey)?.trim() ?? '';
+  } catch (_) {
+    return '';
+  }
+}
+
+/// 保存管理 Token；传空串即清除。
+Future<void> saveBaibaoToken(String token) async {
+  try {
+    final prefs = await _baibaoPrefs();
+    final value = token.trim();
+    if (value.isEmpty) {
+      await prefs.remove(baibaoTokenKey);
+    } else {
+      await prefs.setString(baibaoTokenKey, value);
+    }
+  } catch (_) {}
+}
+
+Future<void> clearBaibaoToken() => saveBaibaoToken('');
 
 Future<bool?> showBaibaoManager(
   BuildContext context, {
@@ -61,21 +88,57 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
   // 正在从本地恢复并静默验证 Token；此期间不闪现登录界面。
   bool _restoring = true;
   String? _removeId;
+  // 本次会话是否改动过索引；关闭窗口时回传父页面，让它刷新百宝袋列表。
+  bool _dirty = false;
   // 全局分类可见性：控制所有用户在百宝袋能看到哪些分类的模块。
   late ModuleVisibility _visibility = widget.index.visibility;
 
-  // 每个 id 只保留最高版本，供下架下拉选择。
-  late final List<ModuleIndexEntry> _modules = () {
+  // 每个 id 只保留最高版本，供下架下拉选择。操作成功后就地刷新，不再关闭窗口。
+  late List<ModuleIndexEntry> _modules = _rebuildModules(widget.index.entries);
+
+  List<ModuleIndexEntry> _rebuildModules(Iterable<ModuleIndexEntry> entries) {
     final latest = <String, ModuleIndexEntry>{};
-    for (final entry in widget.index.entries) {
+    for (final entry in entries) {
       final current = latest[entry.id];
       if (current == null || isNewerModuleVersion(entry.version, current.version)) {
         latest[entry.id] = entry;
       }
     }
-    final list = latest.values.toList()..sort((a, b) => a.id.compareTo(b.id));
-    return list;
-  }();
+    return latest.values.toList()..sort((a, b) => a.id.compareTo(b.id));
+  }
+
+  /// 当前 visibility 下百宝袋实际显示的模块数（每个 id 取最新版本后按分类过滤）。
+  /// 依赖 _modules 与 _visibility，二者每次操作都会 setState，因此计数实时更新。
+  int get _visibleModuleCount => _modules
+      .where((m) => m.adult ? _visibility.adult : _visibility.normal)
+      .length;
+
+  /// 用写操作返回的「最新索引快照」就地刷新模块列表与可见性。
+  /// 快照来自刚写回 GitHub 的索引，绕开 raw CDN 的缓存延迟，保证新上传的模块当场可见。
+  void _applyIndexSnapshot(Map<String, dynamic> result) {
+    if (!mounted) return;
+    final rows = result['modules'];
+    final vis = result['visibility'];
+    setState(() {
+      _dirty = true;
+      if (rows is List) {
+        final entries = <ModuleIndexEntry>[];
+        for (final row in rows) {
+          if (row is Map) {
+            entries.add(ModuleIndexEntry.fromJson(Map<String, dynamic>.from(row)));
+          }
+        }
+        _modules = _rebuildModules(entries);
+      }
+      if (vis is Map) {
+        _visibility = ModuleVisibility.fromJson(Map<String, dynamic>.from(vis));
+      }
+      // 下架/删除后，已选中的模块可能已不存在，清空选择。
+      if (_removeId != null && !_modules.any((m) => m.id == _removeId)) {
+        _removeId = null;
+      }
+    });
+  }
 
   @override
   void initState() {
@@ -86,8 +149,7 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
   /// 启动时回填已保存的 Token，若有效则自动完成验证，无需用户再次输入。
   Future<void> _restoreSavedToken() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final saved = prefs.getString(_savedTokenKey)?.trim() ?? '';
+      final saved = await loadBaibaoToken();
       if (saved.isEmpty) return;
       _token.text = saved;
       _uploadToken.text = saved;
@@ -101,20 +163,10 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
     }
   }
 
-  Future<void> _saveToken(String token) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_savedTokenKey, token);
-    } catch (_) {
-      // 保存失败仅影响下次自动回填，不影响本次使用。
-    }
-  }
+  Future<void> _saveToken(String token) async => saveBaibaoToken(token);
 
   Future<void> _clearSavedToken() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(_savedTokenKey);
-    } catch (_) {}
+    await clearBaibaoToken();
     _token.clear();
     _uploadToken.clear();
     _removeToken.clear();
@@ -134,6 +186,12 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  /// 生成并复制当日动态密码到剪贴板。
+  Future<void> _copyPassword(String password, String label) async {
+    await Clipboard.setData(ClipboardData(text: password));
+    _notify('${tr('已复制')} $label：$password');
   }
 
   Future<void> _verify({bool silent = false, String? tokenOverride}) async {
@@ -197,15 +255,14 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
     var nextNormal = normal ? !_visibility.normal : _visibility.normal;
     var nextAdult = normal ? _visibility.adult : !_visibility.adult;
     if (!nextNormal && !nextAdult) {
-      _notify(tr('普通与限制至少要保留一类可见'));
+      _notify(normal ? tr('普通是最后一类可见，不能关闭') : tr('限制是最后一类可见，不能关闭'));
       return;
     }
     setState(() => _busy = true);
     try {
-      await widget.repository.manageSetVisibility(token, nextNormal, nextAdult);
-      setState(() => _visibility = ModuleVisibility(normal: nextNormal, adult: nextAdult));
+      final result = await widget.repository.manageSetVisibility(token, nextNormal, nextAdult);
+      _applyIndexSnapshot(result);
       _notify(tr('可见性已更新'));
-      if (mounted) Navigator.pop(context, true);
     } catch (failure) {
       _notify('${tr('设置失败')}：$failure');
     } finally {
@@ -242,7 +299,7 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
     try {
       final result = await widget.repository.manageUploadModule(token, location);
       _notify('${tr('已上传')} ${result['name'] ?? result['id']} ${result['version'] ?? ''} → ${result['path'] ?? result['repo'] ?? ''}');
-      if (mounted) Navigator.pop(context, true);
+      _applyIndexSnapshot(result);
     } catch (failure) {
       _notify('${tr('上传失败')}：$failure');
     } finally {
@@ -273,7 +330,7 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
         module.id,
       );
       _notify('${tr('已上传')} ${result['name'] ?? result['id']} ${result['version'] ?? ''} → ${result['path'] ?? result['repo'] ?? ''}');
-      if (mounted) Navigator.pop(context, true);
+      _applyIndexSnapshot(result);
     } catch (failure) {
       _notify('${tr('上传失败')}：$failure');
     } finally {
@@ -318,9 +375,9 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
     if (ok != true) return;
     setState(() => _busy = true);
     try {
-      await widget.repository.manageRemoveModule(token, id);
+      final result = await widget.repository.manageRemoveModule(token, id);
       _notify('${tr('已下架')} $id');
-      if (mounted) Navigator.pop(context, true);
+      _applyIndexSnapshot(result);
     } catch (failure) {
       _notify('${tr('下架失败')}：$failure');
     } finally {
@@ -377,7 +434,7 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
       final result = await widget.repository.manageDeleteModuleRepo(token, id);
       final files = (result['deletedFiles'] as List?)?.length ?? 0;
       _notify('${tr('已彻底删除')} $id${tr('，删除文件数')}：$files');
-      if (mounted) Navigator.pop(context, true);
+      _applyIndexSnapshot(result);
     } catch (failure) {
       _notify('${tr('删除失败')}：$failure');
     } finally {
@@ -420,7 +477,7 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
             IconButton(
               tooltip: tr('关闭'),
               icon: const Icon(Icons.close_rounded),
-              onPressed: _busy ? null : () => Navigator.pop(context, false),
+              onPressed: _busy ? null : () => Navigator.pop(context, _dirty),
             ),
           ],
         ),
@@ -485,6 +542,33 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
             ),
             title: Text('${tr('已登录')}: $_login', style: const TextStyle(fontWeight: FontWeight.w700)),
             subtitle: Text(tr('Token 已保存')),
+            trailing: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.primaryContainer,
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '$_visibleModuleCount',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 18,
+                      color: theme.colorScheme.onPrimaryContainer,
+                    ),
+                  ),
+                  Text(
+                    tr('显示中'),
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: theme.colorScheme.onPrimaryContainer,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
           const Divider(),
           const SizedBox(height: 12),
@@ -527,7 +611,7 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
               child: Text(
-                tr('可见性说明'),
+                tr('开关控制所有用户在百宝袋能看到的分类；两类都关会让百宝袋空掉，所以至少要保留一类可见。'),
                 style: TextStyle(
                   fontSize: 12,
                   color: theme.colorScheme.onSurfaceVariant,
@@ -566,7 +650,7 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
               child: Text(
-                tr('上传说明'),
+                tr('选择 zip（需含 manifest.json 与 main.js），或上传本机已安装的模块，推送到索引仓库并加入百宝袋。'),
                 style: TextStyle(
                   fontSize: 12,
                   color: theme.colorScheme.onSurfaceVariant,
@@ -628,6 +712,51 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
               ),
             ],
           ),
+          const SizedBox(height: 16),
+          GroupCard(children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+              child: Text(
+                tr('动态密码'),
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+              child: Text(
+                tr('按北京时间每天变化，点按生成并复制'),
+                style: TextStyle(
+                  fontSize: 12,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+              child: Wrap(
+                spacing: 12,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: () => unawaited(_copyPassword(
+                      appInstallPassword(),
+                      tr('App 安装密码'),
+                    )),
+                    icon: const Icon(Icons.copy_rounded),
+                    label: Text(tr('生成 App 安装密码')),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => unawaited(_copyPassword(
+                      baibaoPassword(),
+                      tr('百宝袋密码'),
+                    )),
+                    icon: const Icon(Icons.copy_rounded),
+                    label: Text(tr('生成百宝袋密码')),
+                  ),
+                ],
+              ),
+            ),
+          ]),
         ],
       );
 }

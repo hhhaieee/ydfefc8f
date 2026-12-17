@@ -161,6 +161,19 @@ type githubIndexDoc struct {
 	Modules    []moduleIndexEntry `json:"modules"`
 }
 
+// indexSnapshot 把刚写回的索引打包进管理操作的返回值，让 App 就地刷新界面，
+// 不必再去读可能有 CDN 缓存延迟的 raw 索引地址。
+func indexSnapshot(index githubIndexDoc) map[string]any {
+	modules := index.Modules
+	if modules == nil {
+		modules = []moduleIndexEntry{}
+	}
+	return map[string]any{
+		"modules":    modules,
+		"visibility": index.Visibility,
+	}
+}
+
 // githubGetIndex 读取索引仓的 index.json，返回解析后的索引与 blob sha（PUT 时需要）。
 func githubGetIndex(ctx context.Context, client *http.Client, token, repo string) (githubIndexDoc, string, error) {
 	doc := githubIndexDoc{Format: moduleIndexFormat, Modules: []moduleIndexEntry{}}
@@ -439,14 +452,18 @@ func (engine *nativeEngine) uploadModuleBytes(ctx context.Context, token string,
 	}
 	_ = indexSHA // 由 githubPutFile 内部读取最新 sha，避免并发冲突。
 
-	return map[string]any{
+	result := map[string]any{
 		"id":      entry.ID,
 		"name":    entry.Name,
 		"version": entry.Version,
 		"path":    modulePath,
 		"repo":    baibaoManageIndexRepo,
 		"created": true,
-	}, nil
+	}
+	for key, value := range indexSnapshot(index) {
+		result[key] = value
+	}
+	return result, nil
 }
 
 // manageSetVisibility 设置百宝袋全部分类的可见性（对所有用户生效）。
@@ -471,7 +488,11 @@ func (engine *nativeEngine) manageSetVisibility(ctx context.Context, token strin
 	if err := githubPutFile(ctx, client, token, baibaoManageIndexRepo, "index.json", "main", indexRaw); err != nil {
 		return nil, fmt.Errorf("更新索引失败：%w", err)
 	}
-	return map[string]any{"normal": normal, "adult": adult}, nil
+	result := map[string]any{"normal": normal, "adult": adult}
+	for key, value := range indexSnapshot(index) {
+		result[key] = value
+	}
+	return result, nil
 }
 
 // manageRemoveModule 从索引里下架一个模块的所有版本（不删除仓库）。
@@ -505,7 +526,11 @@ func (engine *nativeEngine) manageRemoveModule(ctx context.Context, token, id st
 	if err := githubPutFile(ctx, client, token, baibaoManageIndexRepo, "index.json", "main", indexRaw); err != nil {
 		return nil, fmt.Errorf("更新索引失败：%w", err)
 	}
-	return map[string]any{"id": id, "removed": removed}, nil
+	result := map[string]any{"id": id, "removed": removed}
+	for key, value := range indexSnapshot(index) {
+		result[key] = value
+	}
+	return result, nil
 }
 
 // manageDeleteModuleRepo 彻底删除模块：删除单仓库 modules/{id}/ 目录下的
@@ -569,5 +594,9 @@ func (engine *nativeEngine) manageDeleteModuleRepo(ctx context.Context, token, i
 	if err := githubPutFile(ctx, client, token, baibaoManageIndexRepo, "index.json", "main", indexRaw); err != nil {
 		return nil, fmt.Errorf("更新索引失败：%w", err)
 	}
-	return map[string]any{"id": id, "removed": removed, "deletedFiles": deletedFiles}, nil
+	result := map[string]any{"id": id, "removed": removed, "deletedFiles": deletedFiles}
+	for key, value := range indexSnapshot(index) {
+		result[key] = value
+	}
+	return result, nil
 }

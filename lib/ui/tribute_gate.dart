@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
 
 import '../app_language.dart';
+import '../dynamic_password.dart';
 import '../local_store.dart';
+import '../password_attempt_guard.dart';
 import 'app_scope.dart';
 import 'widgets/focus_ring.dart';
 
-/// 首次启动门禁：需输入致敬码才可使用本应用，避免外人打开。
-/// 口令为 caicai（大小写不敏感、忽略首尾空格），验证通过后永久解锁。
+/// 首次启动门禁：需输入当日安装密码才可使用本应用，避免外人打开。
+/// 口令为按北京时间生成的每日密码（ddMM + 年后两位，忽略首尾空格），验证通过后永久解锁。
+/// 连续输错达到阈值后进入递增锁定，防止暴力试错。
 class TributeGate extends StatefulWidget {
   const TributeGate({super.key, required this.store});
   final LocalStore store;
@@ -18,6 +21,7 @@ class TributeGate extends StatefulWidget {
 class _TributeGateState extends State<TributeGate> {
   final _controller = TextEditingController();
   final _focus = FocusNode();
+  final _guard = PasswordAttemptGuard('app_install');
   var _busy = false;
   var _error = '';
 
@@ -38,8 +42,21 @@ class _TributeGateState extends State<TributeGate> {
 
   Future<void> _submit() async {
     if (_busy) return;
-    if (_controller.text.trim().toLowerCase() != 'caicai') {
-      setState(() => _error = tr('致敬码不正确，请重试'));
+    final locked = await _guard.remainingSeconds();
+    if (locked > 0) {
+      if (!mounted) return;
+      setState(() => _error = tr('输错次数过多，请 {0} 秒后重试', [locked]));
+      _controller.clear();
+      return;
+    }
+    if (!matchesAppInstallPassword(_controller.text)) {
+      final guardState = await _guard.recordFailure();
+      if (!mounted) return;
+      setState(() {
+        _error = guardState < 0
+            ? tr('输错次数过多，已锁定 {0} 秒', [-guardState])
+            : tr('致敬码不正确，还可尝试 {0} 次', [guardState]);
+      });
       _controller.clear();
       return;
     }
@@ -49,6 +66,7 @@ class _TributeGateState extends State<TributeGate> {
     });
     try {
       await widget.store.setTributeUnlocked();
+      await _guard.reset();
     } catch (failure) {
       if (!mounted) return;
       setState(() {
