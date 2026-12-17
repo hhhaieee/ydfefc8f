@@ -1,5 +1,5 @@
 #include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"
 #include "Generated.xcconfig"
 PRODUCT_BUNDLE_IDENTIFIER = com.guoapp.app
-APP_DISPLAY_NAME = 星星夜剧
+APP_DISPLAY_NAME = 虹虹
 #include? "AppVariant.xcconfig"

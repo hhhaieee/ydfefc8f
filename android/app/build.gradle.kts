@@ -37,7 +37,7 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-        manifestPlaceholders["appLabel"] = "星星夜剧"
+        manifestPlaceholders["appLabel"] = "虹虹"
         manifestPlaceholders["appBanner"] = "@drawable/tv_banner"
     }
 

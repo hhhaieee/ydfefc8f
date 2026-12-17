@@ -189,7 +189,7 @@ jobs:
         run: |
           set -euo pipefail
           cat > notes.md <<EOF
-          版本 ${VERSION}。安装包内置红果站源，其余站源在 设置 › 站源 › 模块管理 的模块商店安装。
+          版本 ${VERSION}。安装包内置默认站源，其余站源在 设置 › 站源 › 模块管理 的模块商店安装。
 
           Android：
           - *-arm64-v8a.apk：适用于较新的安卓设备
@@ -201,7 +201,7 @@ jobs:
 
           Windows：
           - *-windows-x64-setup.exe：安装包，默认安装到当前用户，无需管理员权限；安装时可改为所有用户
-          - *-windows-x64.zip：便携版，解压后运行 guoapp.exe；设置、记录、海报缓存和默认下载都保存在程序旁的 userdata 目录，升级时把旧版的 userdata 目录复制过来即可
+          - *-windows-x64.zip：便携版，解压后运行主程序；设置、记录、海报缓存和默认下载都保存在程序旁的 userdata 目录，升级时把旧版的 userdata 目录复制过来即可
 
           macOS：
           - *-macos-universal.dmg：适用于 macOS 12 及以上的 Apple 芯片和 Intel 电脑，打开后拖入 Applications；未经公证，首次打开前在终端执行 xattr -dr com.apple.quarantine "/Applications/应用名称.app"
@@ -219,6 +219,11 @@ jobs:
             { printf '更新内容：\n\n%s\n\n' "$changes"; cat notes.md; } > notes.tmp
             mv notes.tmp notes.md
           fi
+          # 附件文件名去掉构建 slug 前缀，避免暴露项目标识
+          for f in release/guoapp-*; do
+            [ -e "$f" ] || continue
+            mv "$f" "release/app-${f##*guoapp-}"
+          done
           gh release create "$TAG" release/* --target "$GITHUB_SHA" --title "${VERSION}" --notes-file notes.md
       - name: 推送到 Telegram 频道
         continue-on-error: true
