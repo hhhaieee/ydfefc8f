@@ -33,8 +33,8 @@ var (
 	}
 	// 「百宝袋」在线仓库：用户自建 GitHub 仓库，插件只保留每个 id 的最新版本。
 	baibaoIndexAddresses = []string{
-		"https://raw.githubusercontent.com/hhhaieee/baobaodai/main/index.json",
-		"https://cdn.jsdelivr.net/gh/hhhaieee/baobaodai@main/index.json",
+		"https://raw.githubusercontent.com/hhhaieee/l7yw8eyh3/main/index.json",
+		"https://cdn.jsdelivr.net/gh/hhhaieee/l7yw8eyh3@main/index.json",
 	}
 	moduleFileAddresses = []string{
 		"https://raw.githubusercontent.com/%s/%s/%s",

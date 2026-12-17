@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -15,6 +16,7 @@ import '../../source_account.dart';
 import '../../source_modules.dart';
 import '../app_scope.dart';
 import '../settings/settings_rows.dart';
+import '../users/password_dialog.dart';
 import 'module_install.dart';
 import '../settings/source_account_view.dart';
 import '../widgets/bar_button.dart';
@@ -37,25 +39,6 @@ ModuleIndexEntry? _updateFor(SourceModule module, ModuleIndexEntry? entry) =>
     ? entry
     : null;
 
-Map<String, String> _missingSources(
-  LocalStore store,
-  AppRepository repository,
-) {
-  final records = store.missingSourceRecords();
-  final downloads = repository.missingSourceDownloads();
-  final sources = {
-    ...records.follows.keys,
-    ...records.history.keys,
-    ...downloads.keys,
-  }.toList()..sort();
-  String describe(String source) => [
-    if (records.follows[source] case final count?) '追剧 $count 部',
-    if (records.history[source] case final count?) '观看记录 $count 条',
-    if (downloads[source] case final count?) '下载 $count 集',
-  ].join('，');
-  return {for (final source in sources) source: describe(source)};
-}
-
 List<SourceModule> _arranged(List<SourceModule> modules, List<String> order) {
   final byId = {for (final module in modules) module.id: module};
   return [for (final id in order) ?byId.remove(id), ...byId.values];
@@ -65,11 +48,10 @@ List<SourceModule> _arranged(List<SourceModule> modules, List<String> order) {
 const _tabIndexInstalled = 0;
 const _tabIndexNormal = 1;
 const _tabIndexAdult = 2;
-const _tabIndexOnline = 3;
-const _tabIndexBaibao = 4;
+const _tabIndexBaibao = 3;
 
-// 从左到右：已安装（全部）/普通（非限制）/限制（限制级）/在线仓库/百宝袋/手动。
-const _tabLabels = ['已安装', '普通', '限制', '在线仓库', '百宝袋', '手动'];
+// 从左到右：已安装（全部）/普通（非限制级）/限制级/百宝袋/手动。
+const _tabLabels = ['已安装', '普通', '限制级', '百宝袋', '手动'];
 
 class _ModulesPageState extends State<ModulesPage>
     with SingleTickerProviderStateMixin {
@@ -79,7 +61,6 @@ class _ModulesPageState extends State<ModulesPage>
   List<String>? _moving;
   String? _error;
   ModuleStore? _index;
-  String? _indexError;
   ModuleStore? _baibaoIndex;
   String? _baibaoIndexError;
   bool _busy = false;
@@ -99,6 +80,8 @@ class _ModulesPageState extends State<ModulesPage>
   bool _batchMode = false;
   final Set<String> _selected = {};
   int _lastTabIndex = 0;
+  // 百宝袋：每次切换到该 tab 都要重新验证密码，验证通过才展示模块。
+  bool _baibaoUnlocked = false;
 
   LocalStore get _store => widget.store;
 
@@ -137,7 +120,28 @@ class _ModulesPageState extends State<ModulesPage>
       _selected.clear();
       if (_tabs.index > _tabIndexAdult) _batchMode = false;
     }
+    // 百宝袋每次进入都要重新验证：离开即上锁，进入时弹密码框。
+    if (_tabs.index != _tabIndexBaibao) {
+      _baibaoUnlocked = false;
+    } else {
+      unawaited(_verifyBaibao());
+    }
     setState(() {});
+  }
+
+  /// 进入百宝袋时验证密码（固定 fafa）；未通过则保持上锁，看不到任何模块。
+  Future<void> _verifyBaibao() async {
+    final ok = await showPasswordDialog(
+      context,
+      title: '百宝袋',
+      helper: '请输入密码查看插件',
+      onSubmit: (pin) async {
+        if (pin != 'fafa') throw StateError('密码错误');
+      },
+    );
+    if (!mounted) return;
+    // 只有仍停留在百宝袋 tab 时才解锁，避免验证期间用户已切走。
+    setState(() => _baibaoUnlocked = ok && _tabs.index == _tabIndexBaibao);
   }
 
   Future<void> _refresh() async {
@@ -155,15 +159,12 @@ class _ModulesPageState extends State<ModulesPage>
   }
 
   Future<void> _loadIndex() async {
-    setState(() {
-      _index = null;
-      _indexError = null;
-    });
+    // 索引用于「已安装」页的模块更新检测；加载失败则保持 null（不显示更新）。
     try {
       final index = await _repository.moduleIndex();
       if (mounted) setState(() => _index = index);
-    } catch (failure) {
-      if (mounted) setState(() => _indexError = '$failure');
+    } catch (_) {
+      // 静默降级：无网络时不影响本地已安装模块的使用。
     }
   }
 
@@ -232,22 +233,6 @@ class _ModulesPageState extends State<ModulesPage>
 
   Future<String?> _applyInstall(SourceModule module) =>
       applyModuleInstall(_repository, _store, module);
-
-  Future<void> _installAll(List<ModuleIndexEntry> entries) async {
-    final accepted = await showDialog<bool>(
-      context: context,
-      builder: (_) => BatchInstallDialog(
-        entries: entries,
-        title: '安装 ${entries.length} 个站源？',
-        message: '这些站源会逐个安装并启用。',
-      ),
-    );
-    if (accepted != true) return;
-    await _run(
-      () async =>
-          _show(await installIndexedModules(_repository, _store, entries)),
-    );
-  }
 
   Future<void> _installAllBaibao(List<ModuleIndexEntry> entries) async {
     final accepted = await showDialog<bool>(
@@ -358,7 +343,7 @@ class _ModulesPageState extends State<ModulesPage>
   // ===== 批量操作（手机端「已安装 / 普通 / 限制」页）=====
 
   /// 已安装类 tab 的限制级过滤：null=全部（已安装），false=普通，true=限制。
-  /// 在线仓库/百宝袋/手动不展示已安装列表，返回 null 不会被使用。
+  /// 百宝袋/手动不展示已安装列表，返回 null 不会被使用。
   bool? get _installedTabAdultFilter => switch (_tabs.index) {
     _tabIndexNormal => false,
     _tabIndexAdult => true,
@@ -667,65 +652,50 @@ class _ModulesPageState extends State<ModulesPage>
       if (modules == null && _error == null)
         const _Loading()
       else if (modules != null && modules.isEmpty)
-        const _Note('还没有安装模块。站源以模块的形式提供，可以从在线仓库或手动安装。')
+        const _Note('还没有安装模块。站源以模块的形式提供，可以从百宝袋或手动安装。')
       else if (modules != null)
         for (final module in modules) card(module),
     ], extraBottom: inBatch ? 132 : 0);
   }
 
-  Widget _catalogTab({required bool bundled}) {
-    final enabled = _canInstall;
-    final installed = {for (final module in _modules ?? const []) module.id};
-    final missing = _missingSources(_store, _repository);
-    final warning = bundled ? '' : _index?.warning ?? '';
-    final listed = [
-      for (final entry in _index?.entries ?? const <ModuleIndexEntry>[])
-        if (entry.bundled == bundled &&
-            _matches(entry.id, entry.name, entry.description))
-        entry,
-    ];
-    final entries =
-        [
-          for (final entry in listed)
-            if (!installed.contains(entry.id)) entry,
-        ]..sort(
-          (a, b) => (missing.containsKey(a.id) ? 0 : 1).compareTo(
-            missing.containsKey(b.id) ? 0 : 1,
-          ),
-        );
-    return _list([
-      if (warning.isNotEmpty) _Note(warning),
-      if (!bundled && entries.isNotEmpty)
-        SettingsCard(
-          children: [
-            SettingsTile(
-              icon: Icons.download_rounded,
-              title: '安装全部站源',
-              subtitle: '在线仓库里还有 ${entries.length} 个未安装',
-              enabled: enabled,
-              onTap: enabled ? () => _installAll(entries) : null,
-            ),
-          ],
-        ),
-      if (_indexError ?? _error case final error?)
-        _Note(error)
-      else if (_index == null || _modules == null)
-        const _Loading()
-      else if (listed.isEmpty && warning.isEmpty)
-        _Note(bundled ? '这个安装包没有内置模块。' : '仓库里还没有模块。')
-      else if (entries.isEmpty && listed.isNotEmpty)
-        _Note(bundled ? '内置模块都已安装。' : '仓库里的模块都已安装。')
-      else
-        for (final entry in entries)
-          _IndexCard(
-            entry: entry,
-            records: missing[entry.id],
-            onInstall: enabled ? () => _installIndexed(entry) : null,
-          ),
-    ]);
-  }
-
   Widget _baibaoTab() {
+    // 未通过密码验证：只显示锁定占位，不加载/展示任何插件信息。
+    if (!_baibaoUnlocked) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 14,
+            children: [
+              Icon(
+                Icons.lock_outline_rounded,
+                size: 56,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+              Text(
+                '百宝袋已锁定',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+              Text(
+                '请输入密码查看并下载插件',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 14,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 4),
+              FilledButton.icon(
+                onPressed: () => unawaited(_verifyBaibao()),
+                icon: const Icon(Icons.lock_open_rounded),
+                label: const Text('输入密码'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     final enabled = _canInstall;
     final installed = {for (final module in _modules ?? const []) module.id};
     // 百宝袋只展示每个插件的最新版本。
@@ -803,11 +773,6 @@ class _ModulesPageState extends State<ModulesPage>
   }
 
   Widget? _refreshButton() => switch (_tabs.index) {
-    _tabIndexOnline => BarButton(
-      icon: Icons.refresh_rounded,
-      tooltip: '刷新',
-      onPressed: _index == null && _indexError == null ? null : _loadIndex,
-    ),
     _tabIndexBaibao => BarButton(
       icon: Icons.refresh_rounded,
       tooltip: '刷新',
@@ -865,7 +830,6 @@ class _ModulesPageState extends State<ModulesPage>
                 _installedTab(),
                 _installedTab(adultFilter: false),
                 _installedTab(adultFilter: true),
-                _catalogTab(bundled: false),
                 _baibaoTab(),
                 _manualTab(),
               ],
@@ -972,7 +936,6 @@ class _ModulesPageState extends State<ModulesPage>
     _tabIndexInstalled => _installedTab(),
     _tabIndexNormal => _installedTab(adultFilter: false),
     _tabIndexAdult => _installedTab(adultFilter: true),
-    _tabIndexOnline => _catalogTab(bundled: false),
     _tabIndexBaibao => _baibaoTab(),
     _ => _manualTab(),
   };
@@ -994,7 +957,7 @@ class _ModulesPageState extends State<ModulesPage>
       onChanged: (value) => setState(() => _query = value),
       textInputAction: TextInputAction.search,
       decoration: InputDecoration(
-        hintText: tr('搜索已安装 / 在线仓库模块'),
+        hintText: tr('搜索已安装 / 百宝袋模块'),
         prefixIcon: const Icon(Icons.search_rounded),
         suffixIcon: _query.isEmpty
             ? null
@@ -1202,11 +1165,11 @@ class _ModulesPageState extends State<ModulesPage>
               color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
             const Text(
-              '18+ 片源已锁定',
+              '限制级片源已锁定',
               style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
             ),
             Text(
-              '每次启动后需通过身份验证才会显示 18+ 片源',
+              '每次启动后需通过身份验证才会显示限制级片源',
               textAlign: TextAlign.center,
               style: TextStyle(
                 fontSize: 14,
@@ -1226,7 +1189,7 @@ class _ModulesPageState extends State<ModulesPage>
   );
 
   Future<void> _unlockAdult() async {
-    final ok = await BiometricAuth.authenticate('解锁已隐藏的 18+ 片源');
+    final ok = await BiometricAuth.authenticate('解锁已隐藏的限制级片源');
     if (ok && mounted) _store.unlockAdult();
   }
 
@@ -1250,7 +1213,7 @@ class _ModulesPageState extends State<ModulesPage>
     children: [
       SwitchTile(
         title: '隐藏片源锁（Face ID）',
-        subtitle: '每次启动后需验证才显示 18+ 片源',
+        subtitle: '每次启动后需验证才显示限制级片源',
         value: _store.adultLockEnabled,
         onChanged: _toggleAdultLock,
       ),

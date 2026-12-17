@@ -449,7 +449,7 @@ class _ProxyQuickToggleState extends State<ProxyQuickToggle> {
           ? switch (result) {
               null => '已开启手动代理',
               final r when r.ok => '代理已连接 · ${r.latencyLabel}',
-              _ => '代理连接失败 · ${result.message}',
+              _ => '代理连接失败',
             }
           : switch (_mode) {
               'direct' => '直连',
