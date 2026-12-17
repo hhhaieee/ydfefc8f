@@ -126,6 +126,9 @@ class _ProxyDialogState extends State<ProxyDialog> {
   bool _saving = false;
   /// 单模块整合弹窗当前选择的连接方式；非单模块弹窗固定为 manual（地址区始终显示）。
   late String _mode;
+  /// 地址输入框是否展开：全局与单模块手动代理共用同一套交互——打开默认收起，
+  /// 只显示「已存代理」列表；点「添加代理」或点某条已存地址后才展开。
+  bool _editorOpen = false;
 
   @override
   void initState() {
@@ -174,7 +177,7 @@ class _ProxyDialogState extends State<ProxyDialog> {
           ),
         ),
         const SizedBox(height: 4),
-        // +添加代理：清空输入框，让用户直接输入新地址后点「保存」。
+        // +添加代理：展开输入框并清空，让用户直接输入新地址后点「保存」。
         ListTile(
           dense: true,
           contentPadding: const EdgeInsets.symmetric(horizontal: 4),
@@ -186,6 +189,8 @@ class _ProxyDialogState extends State<ProxyDialog> {
             _error = null;
             // 明确新增：解除与任何已存地址的绑定，保存时走 onSave 新增一条。
             _editingSaved = null;
+            // 展开地址输入框（全局弹窗默认收起，点添加代理才出现）。
+            setState(() => _editorOpen = true);
             _onChanged('');
           },
         ),
@@ -197,14 +202,14 @@ class _ProxyDialogState extends State<ProxyDialog> {
   /// 已存代理列表中的一行：选中态、地址、当前地址的 ping 状态，以及详情/删除入口。
   Widget _savedProxyDialogRow(BuildContext context, String address) {
     final colors = Theme.of(context).colorScheme;
-    // 打勾跟随输入框当前地址：点选/输入后即刻打勾，不必等到保存。
-    final selected = _address.text.trim() == address;
+    // 打勾只跟随「当前真正生效的地址」：点选或改写输入框的过程中不漂移，
+    // 只有点「保存」后 _activeAddress 才更新，勾才移动到改完的地址上。
+    final selected = _activeAddress.isNotEmpty && address == _activeAddress;
     final store = widget.store;
     String status = '';
     Color statusColor = colors.onSurfaceVariant;
-    // ping 只在「打勾地址恰好是已保存并检测过的地址」时显示，避免给未保存的
-    // 新地址挂上旧地址的检测结果，也不让未打勾的行留着一份 ping。
-    if (selected && address == _activeAddress && store != null) {
+    // ping 显示在打勾（即当前生效）的那一行；修改输入框过程中不会跑到新地址上。
+    if (selected && store != null) {
       final result = widget.sourceProxy
           ? store.sourceProxyPingResult
           : store.proxyPingResult;
@@ -241,12 +246,14 @@ class _ProxyDialogState extends State<ProxyDialog> {
               onPressed: () => unawaited(widget.onDeleteSaved!(address)),
             ),
       onTap: () {
-        // 点选只填入输入框并即时打勾，不自动保存；全局与单模块弹窗统一为
-        // 用户点「保存」才确定生效，避免「点一下就改了代理」的误操作。
+        // 点选只把地址填入输入框并展开，不改变当前生效地址（勾不在这里动），
+        // 也不触发 ping；只有点「保存」才切换当前代理并检测一次。
         _address.text = address;
         _error = null;
-        // 绑定这条已存地址：之后修改输入框再保存 = 编辑该条，而不是新增一条。
+        // 绑定这条已存地址：之后修改输入框再保存 = 就地编辑该条（位置不变），
+        // 未改动直接保存也只是重新选中它，不会把它挪到列表顶部。
         _editingSaved = address;
+        setState(() => _editorOpen = true);
         _onChanged(address);
       },
     );
@@ -281,10 +288,11 @@ class _ProxyDialogState extends State<ProxyDialog> {
     if (_saving) return;
     setState(() => _saving = true);
     final editing = _editingSaved;
-    // 选中已存地址后改写再保存：就地替换该条（old->new），而不是新增一条。
-    // 新旧相同（点选即保存那次）时不触发替换，仅走正常保存。
     final onEditSaved = widget.onEditSaved;
-    if (editing != null && editing != address && onEditSaved != null) {
+    if (editing != null && onEditSaved != null) {
+      // 只要绑定了已存地址就走「就地编辑」：old==new 时 replaceSavedProxy 是空操作，
+      // 既不会新增条目，也不会把该地址挪到列表顶部（排序位置保持不变）；回调仍会
+      // 切换当前代理并 ping 一次。只有真正新增（点「+添加代理」）才走 onSave 置顶。
       await onEditSaved(editing, address);
     } else {
       await onSave(address);
@@ -343,9 +351,16 @@ class _ProxyDialogState extends State<ProxyDialog> {
   @override
   Widget build(BuildContext context) {
     // 单模块整合弹窗：顶部显示连接方式；只有「手动代理」才显示地址编辑区。
-    // 全局代理弹窗未传 sourceProxyMode，_mode 固定 manual，地址区始终显示。
+    // 全局代理弹窗未传 sourceProxyMode，_mode 固定 manual，但地址输入框默认收起，
+    // 只有点「添加代理」或点选已存地址（_editorOpen）后才展开，避免一进来就是旧地址。
     final integrated = widget.sourceProxyMode != null;
-    final showAddress = _mode == 'manual';
+    final manual = _mode == 'manual';
+    // 已存代理列表（含「添加代理」入口）：全局弹窗始终显示，作为用户操作的起点；
+    // 单模块整合弹窗仅在「手动代理」模式显示。
+    final showSaved = !integrated || manual;
+    // 地址输入框：全局与单模块手动代理统一继承同一套交互——默认收起，只显示
+    // 已存代理列表；点「添加代理」或点选某条已存地址后才展开，避免一进来就是旧地址。
+    final showInput = manual && _editorOpen;
     return AlertDialog(
       title: Text(widget.title ?? tr('代理地址')),
       content: SizedBox(
@@ -356,12 +371,13 @@ class _ProxyDialogState extends State<ProxyDialog> {
           children: [
             if (integrated) ...[
               _modeSelector(context),
-              if (showAddress) const SizedBox(height: 16),
+              if (showSaved) const SizedBox(height: 16),
             ],
-            if (showAddress) ...[
+            // 地址输入框：单模块手动模式始终展开；全局默认收起，点添加代理/点选已存地址后才展开。
+            if (showInput) ...[
               FormTextField(
                 controller: _address,
-                autofocus: !integrated,
+                autofocus: true,
                 url: true,
                 onChanged: _onChanged,
                 onSubmitted: (_) {
@@ -373,11 +389,12 @@ class _ProxyDialogState extends State<ProxyDialog> {
                   errorText: _error,
                 ),
               ),
-              // 已存代理与「添加代理」统一收进本弹窗：+添加代理清空输入框准备新增，
-              // 点选已存地址即填入并打勾（须点保存才生效）；详情按钮进入删除确认。
-              // ping 只在选中的那一行内显示，不再于卡片下方重复一份。
-              _savedProxiesSection(context),
+              const SizedBox(height: 8),
             ],
+            // 已存代理与「添加代理」：+添加代理展开输入框并清空准备新增，
+            // 点选已存地址填入输入框并打勾（须点保存才生效）；详情按钮进入删除确认。
+            // ping 只在选中的那一行内显示，不再于卡片下方重复一份。
+            if (showSaved) _savedProxiesSection(context),
           ],
         ),
       ),
@@ -389,7 +406,7 @@ class _ProxyDialogState extends State<ProxyDialog> {
             child: Text(tr('取消')),
           ),
         ),
-        if (showAddress)
+        if (showInput)
           FocusRing(
             radius: 20,
             child: FilledButton(

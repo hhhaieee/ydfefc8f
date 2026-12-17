@@ -252,6 +252,42 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
           );
           await widget.store.refreshSourceProxyPing(newAddress);
         },
+        // 与「设置-代理」一致：已存地址可打开详情并关闭/删除，删除作用于全局共享
+        // 代理库（删一处处处生效）；若该源正在用该地址则回退「跟随全局」并重测。
+        onDeleteSaved: (address) async {
+          final action = await showDialog<String>(
+            context: context,
+            builder: (_) => AlertDialog(
+              title: const Text('代理详情'),
+              content: Text(address),
+              actions: [
+                FocusRing(
+                  radius: 20,
+                  child: TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('关闭'),
+                  ),
+                ),
+                FocusRing(
+                  radius: 20,
+                  child: FilledButton(
+                    onPressed: () => Navigator.pop(context, 'delete'),
+                    child: const Text('删除'),
+                  ),
+                ),
+              ],
+            ),
+          );
+          if (action != 'delete' || !context.mounted) return;
+          await widget.store.removeSavedProxy(address);
+          if (!context.mounted) return;
+          if (proxy?.url == address) {
+            await persist(
+              settings.withSourceProxy(site.groupId, null),
+              '跟随全局',
+            );
+          }
+        },
       ),
     );
   }
