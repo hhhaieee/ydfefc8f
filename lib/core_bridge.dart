@@ -221,6 +221,8 @@ abstract class AppRepository {
       throw AppFailure(tr('当前环境不支持管理模块'));
   Future<Map<String, dynamic>> manageRemoveModule(String token, String id) async =>
       throw AppFailure(tr('当前环境不支持管理模块'));
+  Future<Map<String, dynamic>> manageDeleteModuleRepo(String token, String id) async =>
+      throw AppFailure(tr('当前环境不支持管理模块'));
   Map<String, int> missingSourceDownloads() => const {};
   Future<List<String>> suggestions(String source, String query) async =>
       const [];
@@ -1200,6 +1202,12 @@ class NativeRepository extends AppRepository {
           String token, String id) async =>
       Map<String, dynamic>.from(await _call(
           {'action': 'manageRemoveModule', 'token': token, 'source': id}));
+
+  @override
+  Future<Map<String, dynamic>> manageDeleteModuleRepo(
+          String token, String id) async =>
+      Map<String, dynamic>.from(await _call(
+          {'action': 'manageDeleteModuleRepo', 'token': token, 'source': id}));
 
   @override
   Map<String, int> missingSourceDownloads() {

@@ -473,3 +473,71 @@ func (engine *nativeEngine) manageRemoveModule(ctx context.Context, token, id st
 	}
 	return map[string]any{"id": id, "removed": removed}, nil
 }
+
+// githubDeleteRepo 彻底删除一个 GitHub 仓库。404 视为已删除（幂等）。
+func githubDeleteRepo(ctx context.Context, client *http.Client, token, repo string) error {
+	body, status, err := githubRequest(ctx, client, token, http.MethodDelete, "/repos/"+repo, nil)
+	if err != nil {
+		return err
+	}
+	if status >= 200 && status < 300 || status == http.StatusNotFound {
+		return nil
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return errors.New("Token 无权删除该仓库，需要勾选 delete_repo 权限且账号对仓库有管理员权限")
+	}
+	return githubStatusError(status, body)
+}
+
+// manageDeleteModuleRepo 彻底删除模块：先从索引收集该模块 id 用到的所有仓库，
+// 逐个删除这些仓库，最后把模块从索引里下架。只删索引里登记的仓库，
+// 传入的 id 必须先在索引里存在且仓库归属格式合法，避免误删任意仓库。
+// 注意：仓库删除不可逆，调用方 UI 必须二次确认。
+func (engine *nativeEngine) manageDeleteModuleRepo(ctx context.Context, token, id string) (map[string]any, error) {
+	if strings.TrimSpace(token) == "" {
+		return nil, errors.New("请先填写 GitHub Token")
+	}
+	if !moduleIDPattern.MatchString(id) {
+		return nil, errors.New("模块 id 格式无效")
+	}
+	client := engine.githubClient()
+	index, _, err := githubGetIndex(ctx, client, token, baibaoManageIndexRepo)
+	if err != nil {
+		return nil, err
+	}
+	// 收集该 id 的所有版本所在仓库（去重），只删索引里登记的仓库。
+	repos := make([]string, 0, 4)
+	seen := map[string]bool{}
+	kept := make([]moduleIndexEntry, 0, len(index.Modules))
+	for _, entry := range index.Modules {
+		if entry.ID == id {
+			repo := strings.TrimSpace(entry.Repo)
+			if moduleIndexRepo.MatchString(repo) && !seen[repo] {
+				seen[repo] = true
+				repos = append(repos, repo)
+			}
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	removed := len(index.Modules) - len(kept)
+	if removed == 0 {
+		return nil, fmt.Errorf("索引里没有模块 %s", id)
+	}
+	deleted := make([]string, 0, len(repos))
+	for _, repo := range repos {
+		if err := githubDeleteRepo(ctx, client, token, repo); err != nil {
+			return nil, fmt.Errorf("删除仓库 %s 失败：%w", repo, err)
+		}
+		deleted = append(deleted, repo)
+	}
+	index.Modules = kept
+	indexRaw, err := json.MarshalIndent(index, "", "  ")
+	if err != nil {
+		return nil, errors.New("生成索引文件失败")
+	}
+	if err := githubPutFile(ctx, client, token, baibaoManageIndexRepo, "index.json", "main", indexRaw); err != nil {
+		return nil, fmt.Errorf("更新索引失败：%w", err)
+	}
+	return map[string]any{"id": id, "removed": removed, "deletedRepos": deleted}, nil
+}

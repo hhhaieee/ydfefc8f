@@ -33,6 +33,11 @@ class ModulesPage extends StatefulWidget {
   State<ModulesPage> createState() => _ModulesPageState();
 }
 
+/// 百宝袋解锁状态：进程内存态。只要 App 进程还在（不杀掉），输入一次密码后就
+/// 一直保持解锁；切 tab、页面重建都不丢失。杀掉 App 后 Dart 进程结束，值复位为
+/// false，下次启动需重新输入。
+bool _baibaoUnlocked = false;
+
 ModuleIndexEntry? _updateFor(SourceModule module, ModuleIndexEntry? entry) =>
     entry != null &&
         module.error.isEmpty &&
@@ -81,9 +86,6 @@ class _ModulesPageState extends State<ModulesPage>
   bool _batchMode = false;
   final Set<String> _selected = {};
   int _lastTabIndex = 0;
-  // 百宝袋：本次 App 运行内只需验证一次密码。该字段是内存态，
-  // App 重启（或重建页面）后回到 false，因此重启后仍需重新输入。
-  bool _baibaoUnlocked = false;
 
   LocalStore get _store => widget.store;
 
@@ -192,6 +194,7 @@ class _ModulesPageState extends State<ModulesPage>
       context,
       repository: _repository,
       index: index,
+      installedIds: {for (final module in _modules ?? const []) module.id},
     );
     if (changed == true && mounted) {
       await _loadBaibaoIndex();

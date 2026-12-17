@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../app_language.dart';
 import '../../core_bridge.dart';
@@ -14,21 +15,33 @@ import '../widgets/form_text_field.dart';
 import '../widgets/group_card.dart';
 
 /// 百宝袋自助管理面板：用用户自己的 GitHub Token 上传/下架模块。
-/// Token 只保存在本对话框的内存里，关闭即丢弃，不写入任何持久化存储。
+/// Token 经本地 SharedPreferences 持久化，仅失效时才清除；不再每次重复输入。
+const _savedTokenKey = 'baibao.github.token';
+
 Future<bool?> showBaibaoManager(
   BuildContext context, {
   required AppRepository repository,
   required ModuleStore index,
+  Set<String> installedIds = const {},
 }) =>
     showDialog<bool>(
       context: context,
-      builder: (_) => _BaibaoManager(repository: repository, index: index),
+      builder: (_) => _BaibaoManager(
+        repository: repository,
+        index: index,
+        installedIds: installedIds,
+      ),
     );
 
 class _BaibaoManager extends StatefulWidget {
-  const _BaibaoManager({required this.repository, required this.index});
+  const _BaibaoManager({
+    required this.repository,
+    required this.index,
+    required this.installedIds,
+  });
   final AppRepository repository;
   final ModuleStore index;
+  final Set<String> installedIds;
 
   @override
   State<_BaibaoManager> createState() => _BaibaoManagerState();
@@ -41,6 +54,8 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
   String? _login;
   String? _error;
   bool _busy = false;
+  // 正在从本地恢复并静默验证 Token；此期间不闪现登录界面。
+  bool _restoring = true;
   String? _removeId;
 
   // 每个 id 只保留最高版本，供下架下拉选择。
@@ -57,11 +72,51 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
   }();
 
   @override
-  void dispose() {
-    // Token 用完即弃：清空内存中的控制器文本。
+  void initState() {
+    super.initState();
+    _restoreSavedToken();
+  }
+
+  /// 启动时回填已保存的 Token，若有效则自动完成验证，无需用户再次输入。
+  Future<void> _restoreSavedToken() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString(_savedTokenKey)?.trim() ?? '';
+      if (saved.isEmpty) return;
+      _token.text = saved;
+      _uploadToken.text = saved;
+      _removeToken.text = saved;
+      await _verify(silent: true, tokenOverride: saved);
+    } catch (_) {
+      // 读取失败不影响手动输入。
+    } finally {
+      // 恢复流程结束：有有效 Token 则 _login 已就位，否则回落到登录界面。
+      if (mounted) setState(() => _restoring = false);
+    }
+  }
+
+  Future<void> _saveToken(String token) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_savedTokenKey, token);
+    } catch (_) {
+      // 保存失败仅影响下次自动回填，不影响本次使用。
+    }
+  }
+
+  Future<void> _clearSavedToken() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_savedTokenKey);
+    } catch (_) {}
     _token.clear();
     _uploadToken.clear();
     _removeToken.clear();
+  }
+
+  @override
+  void dispose() {
+    // Token 已持久化，关闭窗口不再清空；仅释放控制器。
     _token.dispose();
     _uploadToken.dispose();
     _removeToken.dispose();
@@ -75,30 +130,55 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
     ).showSnackBar(SnackBar(content: Text(message)));
   }
 
-  Future<void> _verify() async {
-    final token = _token.text.trim();
+  Future<void> _verify({bool silent = false, String? tokenOverride}) async {
+    final token = (tokenOverride ?? _token.text).trim();
     if (token.isEmpty) {
-      setState(() => _error = tr('请先填写 GitHub Token'));
+      if (!silent && mounted) setState(() => _error = tr('请先填写 GitHub Token'));
       return;
     }
-    setState(() {
-      _busy = true;
-      _error = null;
-      _login = null;
-    });
+    if (!silent) {
+      setState(() {
+        _busy = true;
+        _error = null;
+        _login = null;
+      });
+    }
     try {
       final result = await widget.repository.manageVerifyToken(token);
-      // 验证通过：把 token 复制到另两个控制器，避免用户重复粘贴。
+      // 验证通过：回填三个控制器并持久化，下次打开自动完成验证。
+      _token.text = token;
       _uploadToken.text = token;
       _removeToken.text = token;
+      await _saveToken(token);
       if (mounted) {
         setState(() => _login = result['login'] as String?);
       }
     } catch (failure) {
-      if (mounted) setState(() => _error = '$failure');
+      final message = '$failure';
+      // 明确失效（401/403）才清除保存的 Token，网络波动则保留。
+      if (message.contains('401') ||
+          message.contains('403') ||
+          message.contains('无效') ||
+          message.contains('权限不足')) {
+        await _clearSavedToken();
+        if (mounted) setState(() => _login = null);
+      }
+      if (!silent && mounted) setState(() => _error = message);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (!silent && mounted) setState(() => _busy = false);
     }
+  }
+
+  /// 退出登录：清掉本地保存的 Token 与登录态，回到登录界面。
+  Future<void> _signOut() async {
+    await _clearSavedToken();
+    if (!mounted) return;
+    setState(() {
+      _login = null;
+      _error = null;
+      _removeId = null;
+    });
+    _notify(tr('已退出登录'));
   }
 
   Future<void> _upload() async {
@@ -185,111 +265,301 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Row(
-      children: [
-        const Icon(Icons.admin_panel_settings_rounded),
-        const SizedBox(width: 10),
-        Text(tr('管理百宝袋')),
-      ],
-    ),
-    content: SizedBox(
-      width: 460,
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: 14,
+  Future<void> _deleteRepo() async {
+    final token = _removeToken.text.trim();
+    final id = _removeId;
+    if (_login == null || token.isEmpty) {
+      _notify(tr('请先验证 Token'));
+      return;
+    }
+    if (id == null || id.isEmpty) {
+      _notify(tr('请选择要下架的模块'));
+      return;
+    }
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: Row(
           children: [
-            Text(
-              tr('填入你自己的 GitHub Token（需勾选 repo 权限）。Token 只在本窗口内使用，关闭即丢弃。'),
-              style: TextStyle(
-                fontSize: 13,
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            ),
-            FormTextField(
-              controller: _token,
-              obscure: true,
-              enabled: !_busy,
-              decoration: InputDecoration(
-                labelText: 'GitHub Token',
-                errorText: _error,
-                helperText: _login != null ? '${tr('已登录')}: $_login' : null,
-              ),
-            ),
-            FocusRing(
-              radius: 20,
-              child: FilledButton.icon(
-                onPressed: _busy ? null : _verify,
-                icon: const Icon(Icons.verified_user_rounded),
-                label: Text(_busy && _login == null ? tr('验证中…') : tr('验证 Token')),
-              ),
-            ),
-            if (_login != null) ...[
-              const Divider(),
-              GroupCard(children: [
-                ListTile(
-                  leading: const Icon(Icons.upload_rounded),
-                  title: Text(tr('上传模块')),
-                  subtitle: Text(tr('选择模块 zip（含 manifest.json 与 main.js），推送到你的仓库并加入百宝袋')),
-                  trailing: FilledButton(
-                    onPressed: _busy ? null : _upload,
-                    child: Text(tr('选择文件')),
-                  ),
-                ),
-              ]),
-              GroupCard(
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                    child: Text(tr('下架模块'), style: const TextStyle(fontWeight: FontWeight.w700)),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: DropdownButtonFormField<String>(
-                      initialValue: _removeId,
-                      decoration: InputDecoration(
-                        labelText: tr('选择要下架的模块'),
-                        isDense: true,
-                      ),
-                      items: [
-                        for (final module in _modules)
-                          DropdownMenuItem<String>(
-                            value: module.id,
-                            child: Text('${module.id} · ${module.version}'),
-                          ),
-                      ],
-                      onChanged: _busy ? null : (value) => setState(() => _removeId = value),
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: OutlinedButton.icon(
-                        onPressed: _busy ? null : _remove,
-                        icon: const Icon(Icons.delete_outline_rounded),
-                        label: Text(tr('从百宝袋下架')),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
+            const Icon(Icons.warning_amber_rounded, color: Colors.red),
+            const SizedBox(width: 10),
+            Text(tr('确认彻底删除')),
           ],
         ),
+        content: Text(
+          '${tr('将永久删除模块')} "$id" ${tr('的 GitHub 仓库，仓库内所有文件与版本都无法恢复。')}\n\n${tr('此操作不可撤销，且需要 Token 勾选 delete_repo 权限。')}',
+        ),
+        actions: [
+          FocusRing(
+            radius: 20,
+            child: TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(tr('取消')),
+            ),
+          ),
+          FocusRing(
+            radius: 20,
+            child: FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.red),
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(tr('彻底删除')),
+            ),
+          ),
+        ],
       ),
-    ),
-    actions: [
-      FocusRing(
-        radius: 20,
-        child: TextButton(
-          onPressed: _busy ? null : () => Navigator.pop(context),
-          child: Text(tr('关闭')),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      final result = await widget.repository.manageDeleteModuleRepo(token, id);
+      final repos = (result['deletedRepos'] as List?)?.length ?? 0;
+      _notify('${tr('已彻底删除')} $id${tr('，删除仓库数')}：$repos');
+      if (mounted) Navigator.pop(context, true);
+    } catch (failure) {
+      _notify('${tr('删除失败')}：$failure');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// 模块选择独立窗口：列出全部已上架模块，显示名称 / id / 版本 / 安装状态，
+  /// 选中后返回该模块 id。右上角带关闭按钮。
+  Future<String?> _pickModule(String title) => showDialog<String>(
+        context: context,
+        builder: (_) => _ModulePicker(
+          title: title,
+          modules: _modules,
+          installedIds: widget.installedIds,
+        ),
+      );
+
+  Future<void> _chooseRemove() async {
+    final id = await _pickModule(tr('选择要下架的模块'));
+    if (id != null) setState(() => _removeId = id);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Dialog.fullscreen(
+      child: Scaffold(
+        appBar: AppBar(
+          leading: const Icon(Icons.admin_panel_settings_rounded),
+          title: Text(tr('管理百宝袋')),
+          centerTitle: false,
+          actions: [
+            if (_login != null)
+              IconButton(
+                tooltip: tr('退出登录'),
+                icon: const Icon(Icons.logout_rounded),
+                onPressed: _busy ? null : _signOut,
+              ),
+            IconButton(
+              tooltip: tr('关闭'),
+              icon: const Icon(Icons.close_rounded),
+              onPressed: _busy ? null : () => Navigator.pop(context, false),
+            ),
+          ],
+        ),
+        body: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 720),
+              // 恢复中只显示进度，不闪现登录界面；已登录直达管理功能。
+              child: _restoring
+                  ? const Center(child: CircularProgressIndicator())
+                  : (_login == null ? _buildLogin(theme) : _buildManager(theme)),
+            ),
+          ),
         ),
       ),
-    ],
-  );
+    );
+  }
+
+  /// 未登录界面：输入并验证 GitHub Token。
+  Widget _buildLogin(ThemeData theme) => ListView(
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 40),
+        children: [
+          Icon(Icons.key_rounded, size: 48, color: theme.colorScheme.primary),
+          const SizedBox(height: 16),
+          Text(
+            tr('填入你自己的 GitHub Token（需勾选 repo 权限）。Token 会保存在本机，仅在失效或退出后需重新输入。'),
+            style: TextStyle(
+              fontSize: 13,
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 12),
+          FormTextField(
+            controller: _token,
+            obscure: true,
+            enabled: !_busy,
+            decoration: InputDecoration(
+              labelText: 'GitHub Token',
+              errorText: _error,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: FilledButton.icon(
+              onPressed: _busy ? null : _verify,
+              icon: const Icon(Icons.verified_user_rounded),
+              label: Text(_busy ? tr('验证中…') : tr('验证 Token')),
+            ),
+          ),
+        ],
+      );
+
+  /// 已登录界面：直接进入管理功能，不再显示 Token 输入框。
+  Widget _buildManager(ThemeData theme) => ListView(
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 40),
+        children: [
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: CircleAvatar(
+              child: Text((_login ?? '?').substring(0, 1).toUpperCase()),
+            ),
+            title: Text('${tr('已登录')}: $_login', style: const TextStyle(fontWeight: FontWeight.w700)),
+            subtitle: Text(tr('Token 已保存，退出前无需重复输入')),
+            trailing: OutlinedButton.icon(
+              onPressed: _busy ? null : _signOut,
+              icon: const Icon(Icons.logout_rounded),
+              label: Text(tr('退出登录')),
+            ),
+          ),
+          const Divider(),
+          const SizedBox(height: 12),
+          GroupCard(children: [
+            ListTile(
+              leading: const Icon(Icons.upload_rounded),
+              title: Text(tr('上传模块')),
+              subtitle: Text(tr('选择模块 zip（含 manifest.json 与 main.js），推送到你的仓库并加入百宝袋')),
+              trailing: FilledButton(
+                onPressed: _busy ? null : _upload,
+                child: Text(tr('选择文件')),
+              ),
+            ),
+          ]),
+          const SizedBox(height: 16),
+          GroupCard(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+                child: Text(
+                  tr('下架模块'),
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+                child: OutlinedButton.icon(
+                  onPressed: _busy ? null : _chooseRemove,
+                  icon: const Icon(Icons.list_alt_rounded),
+                  label: Text(tr('选择要下架的模块')),
+                ),
+              ),
+              if (_removeId != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Text(
+                    '${tr('已选择')}：$_removeId',
+                    style: TextStyle(
+                      color: theme.colorScheme.primary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: OutlinedButton.icon(
+                    onPressed: _busy || _removeId == null ? null : _remove,
+                    icon: const Icon(Icons.delete_outline_rounded),
+                    label: Text(tr('从百宝袋下架')),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: OutlinedButton.icon(
+                    onPressed: _busy || _removeId == null ? null : _deleteRepo,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.red,
+                      side: BorderSide(color: Colors.red.withValues(alpha: 0.6)),
+                    ),
+                    icon: const Icon(Icons.delete_forever_rounded),
+                    label: Text(tr('彻底删除仓库')),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      );
+}
+
+/// 模块选择窗口：全屏、右上角关闭，按名称排序，逐条显示名称 / id / 版本 / 已安装。
+class _ModulePicker extends StatelessWidget {
+  const _ModulePicker({
+    required this.title,
+    required this.modules,
+    required this.installedIds,
+  });
+
+  final String title;
+  final List<ModuleIndexEntry> modules;
+  final Set<String> installedIds;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sorted = [...modules]..sort((a, b) {
+      final byName = a.name.compareTo(b.name);
+      return byName != 0 ? byName : a.id.compareTo(b.id);
+    });
+    return Dialog.fullscreen(
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(title),
+          centerTitle: false,
+          actions: [
+            IconButton(
+              tooltip: tr('关闭'),
+              icon: const Icon(Icons.close_rounded),
+              onPressed: () => Navigator.pop(context),
+            ),
+          ],
+        ),
+        body: SafeArea(
+          child: ListView.separated(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            itemCount: sorted.length,
+            separatorBuilder: (_, _) => const Divider(height: 1),
+            itemBuilder: (context, index) {
+              final module = sorted[index];
+              final installed = installedIds.contains(module.id);
+              return ListTile(
+                leading: const Icon(Icons.extension_rounded),
+                title: Text(
+                  module.name.isEmpty ? module.id : module.name,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(
+                  '${module.id}  ·  v${module.version}${installed ? '  ·  ${tr('已安装')}' : ''}',
+                ),
+                trailing: installed
+                    ? Icon(Icons.check_circle_rounded, color: theme.colorScheme.primary, size: 20)
+                    : const Icon(Icons.download_outlined, size: 20),
+                onTap: () => Navigator.pop(context, module.id),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
 }

@@ -78,6 +78,7 @@ type githubMock struct {
 	indexSHA  string
 	repoFiles map[string]map[string][]byte
 	tags      map[string]string
+	deleted   map[string]bool
 	created   int
 }
 
@@ -87,6 +88,7 @@ func newGithubMock() *githubMock {
 		indexSHA:  "indexsha1",
 		repoFiles: map[string]map[string][]byte{},
 		tags:      map[string]string{},
+		deleted:   map[string]bool{},
 	}
 }
 
@@ -111,6 +113,10 @@ func (m *githubMock) handler(t *testing.T) http.Handler {
 			raw, _ := json.Marshal(doc)
 			resp := map[string]any{"content": base64.StdEncoding.EncodeToString(raw), "sha": m.indexSHA}
 			json.NewEncoder(w).Encode(resp)
+		case strings.HasPrefix(p, "/repos/") && strings.Count(p, "/") == 3 && r.Method == http.MethodDelete:
+			// /repos/{owner}/{repo} 删除仓库。
+			m.deleted[strings.TrimPrefix(p, "/repos/")] = true
+			w.WriteHeader(http.StatusNoContent)
 		case strings.HasPrefix(p, "/repos/") && strings.Contains(p, "/contents/"):
 			parts := strings.SplitN(strings.TrimPrefix(p, "/repos/"), "/contents/", 2)
 			repo, file := parts[0], parts[1]
@@ -241,6 +247,47 @@ func TestManageUploadAndRemove(t *testing.T) {
 		}
 		if len(m.modules) != 0 {
 			t.Errorf("expected empty index, got %d", len(m.modules))
+		}
+	})
+}
+
+func TestManageDeleteModuleRepo(t *testing.T) {
+	withGithubMock(t, func(engine *nativeEngine, m *githubMock) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		// 上传两个模块：demo 与 keep。
+		for _, id := range []string{"demo", "keep"} {
+			file := writeTempModule(t, testModuleZip(t, id, "1.0"))
+			if _, err := engine.manageUploadModule(ctx, "tok", file); err != nil {
+				t.Fatalf("upload %s failed: %v", id, err)
+			}
+		}
+		if len(m.modules) != 2 {
+			t.Fatalf("expected 2 modules, got %d", len(m.modules))
+		}
+
+		// 彻底删除 demo：其仓库被删，索引只留 keep。
+		result, err := engine.manageDeleteModuleRepo(ctx, "tok", "demo")
+		if err != nil {
+			t.Fatalf("delete failed: %v", err)
+		}
+		if result["removed"] != 1 {
+			t.Errorf("expected 1 removed, got %v", result["removed"])
+		}
+		repos, _ := result["deletedRepos"].([]string)
+		if len(repos) != 1 {
+			t.Errorf("expected 1 deleted repo, got %v", repos)
+		}
+		if len(m.deleted) != 1 {
+			t.Errorf("expected 1 repo deleted in mock, got %v", m.deleted)
+		}
+		if len(m.modules) != 1 || m.modules[0].ID != "keep" {
+			t.Errorf("index after delete = %+v", m.modules)
+		}
+
+		// 再次删除已不存在的模块应报错。
+		if _, err := engine.manageDeleteModuleRepo(ctx, "tok", "demo"); err == nil {
+			t.Error("deleting absent module should fail")
 		}
 	})
 }
