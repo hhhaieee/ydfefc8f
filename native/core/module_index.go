@@ -35,6 +35,8 @@ var (
 	baibaoIndexAddresses = []string{
 		"https://raw.githubusercontent.com/hhhaieee/l7yw8eyh3/main/index.json",
 		"https://cdn.jsdelivr.net/gh/hhhaieee/l7yw8eyh3@main/index.json",
+		"https://gh-proxy.com/https://raw.githubusercontent.com/hhhaieee/l7yw8eyh3/main/index.json",
+		"https://ghfast.top/https://raw.githubusercontent.com/hhhaieee/l7yw8eyh3/main/index.json",
 	}
 	moduleFileAddresses = []string{
 		"https://raw.githubusercontent.com/%s/%s/%s",
