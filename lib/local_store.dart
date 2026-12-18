@@ -725,11 +725,14 @@ class LocalStore extends ChangeNotifier {
   ProxyPingResult? get proxyPingResult => _proxyPingResult;
   bool get proxyPinging => _proxyPingChecking;
   bool _proxyPingChecking = false;
+  /// 最近一次发起 ping 的时刻，用于回前台时节流判断是否值得重测。
+  DateTime? _lastProxyPingRequest;
 
   /// 通过 [proxyUrl] 代理访问用户填写的检测目标，更新结果并通知监听者。
   /// 并发调用以最后一次为准，避免「我的」页与代理设置页重复触发时相互覆盖。
   Future<void> refreshProxyPing(String proxyUrl) async {
     final target = proxyPingTarget;
+    _lastProxyPingRequest = DateTime.now();
     final epoch = ++_proxyPingEpoch;
     if (target.isEmpty || proxyUrl.isEmpty) {
       _proxyPingResult = null;
@@ -782,6 +785,25 @@ class LocalStore extends ChangeNotifier {
   final ValueNotifier<int> mineTabTick = ValueNotifier(0);
 
   void noteMineTabOpened() => mineTabTick.value++;
+
+  /// 网络可能发生变化（App 回到前台）时作废上次连通性结果。
+  ///
+  /// 旧结果（如家里 WiFi 下测出的「已连接 404ms」）在网络切换后不再可信；
+  /// 先清空以免继续展示假连接，再由调用方触发一次真实重测。带 [minInterval]
+  /// 节流，避免频繁进出后台反复作废。返回是否实际作废。
+  bool invalidateProxyPingOnNetworkChange({
+    Duration minInterval = const Duration(seconds: 20),
+  }) {
+    final now = DateTime.now();
+    final last = _lastProxyPingRequest;
+    if (last != null && now.difference(last) < minInterval) return false;
+    // 递增 epoch 让仍在飞行中的旧 ping 结果作废，不会覆盖新状态。
+    _proxyPingEpoch++;
+    _proxyPingResult = null;
+    _proxyPingChecking = false;
+    _notify();
+    return true;
+  }
 
   bool get historyTab => _flag('historyTab', true);
 

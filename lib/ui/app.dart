@@ -108,6 +108,13 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       _loadSystemColor();
       _webDavSync?.onResumed();
+      // 回到前台说明网络可能在后台被切换（如换 WiFi）。作废旧 ping 结果，
+      // 避免继续显示上一网络下的假「已连接」；随后触发「我的」页重测一次。
+      // 增量信号走 mineTabTick，由保活的 MinePage 在代理开启时执行真实检测。
+      final store = widget.store;
+      if (store != null && store.invalidateProxyPingOnNetworkChange()) {
+        store.noteMineTabOpened();
+      }
       unawaited(ExternalPlaybackKeepAlive.stop());
       // 跳外部播放器/浏览器前抑制了自动画中画（见 launchExternal /
       // launchInBrowser）。回到前台说明外部播放会话结束，恢复用户偏好，
