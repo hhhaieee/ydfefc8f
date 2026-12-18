@@ -35,9 +35,9 @@ class ModulesPage extends StatefulWidget {
   State<ModulesPage> createState() => _ModulesPageState();
 }
 
-/// 百宝袋解锁状态：进程内存态。只要 App 进程还在（不杀掉），输入一次密码后就
-/// 一直保持解锁；切 tab、页面重建都不丢失。杀掉 App 后 Dart 进程结束，值复位为
-/// false，下次启动需重新输入。
+/// 百宝袋普通视图解锁状态：持久化到本机（输入一次百宝袋码/超级密码后永久保存，
+/// 无需重复输入）。管理入口另由有效 GitHub Token 决定，与此无关。
+/// 这里保留一份进程内存镜像，便于验证后立即响应；真值以 store.baibaoUnlocked 为准。
 bool _baibaoUnlocked = false;
 
 /// 管理入口可见性：由本机保存且验证通过的 GitHub Token 决定。
@@ -103,6 +103,8 @@ class _ModulesPageState extends State<ModulesPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      // 恢复持久化的百宝袋普通解锁态（输过码即永久免输）。
+      _baibaoUnlocked = _store.baibaoUnlocked;
       _refresh();
       _loadIndex();
       _loadBaibaoIndex();
@@ -141,12 +143,13 @@ class _ModulesPageState extends State<ModulesPage>
 
   /// 进入百宝袋的统一门禁：
   /// - 本机有有效 GitHub Token（管理员）→ 直接放行，不弹密码，管理入口可见；
-  /// - 没有 token 或 token 失效 → 弹密码框：输入当日动态密码为普通查看者，也可现场粘 token 登录。
+  /// - 没有 token 或 token 失效 → 弹密码框：输入百宝袋时效码/超级密码为普通查看者，也可现场粘 token 登录。
   Future<void> _enterBaibao() async {
     if (!mounted || _baibaoUnlocked) return;
     // 启动恢复已完成且有效：直接放行，无需重复网络验证。
     if (_baibaoManagerSignedIn) {
       if (mounted) setState(() => _baibaoUnlocked = true);
+      unawaited(_store.setBaibaoUnlocked());
       return;
     }
     // 本机可能保存了 token 但恢复仍在进行，这里独立验证一次。
@@ -159,6 +162,7 @@ class _ModulesPageState extends State<ModulesPage>
           _baibaoManagerSignedIn = true;
           _baibaoUnlocked = true;
         });
+        unawaited(_store.setBaibaoUnlocked());
         return;
       } catch (_) {
         // 失效交由 _restoreManagerSignIn 清理；这里按无 token 处理，走密码门。
@@ -168,7 +172,7 @@ class _ModulesPageState extends State<ModulesPage>
     await _verifyBaibao();
   }
 
-  /// 密码框：输入当日动态密码是正常的查看者（看不到管理入口）；
+  /// 密码框：输入百宝袋时效码或超级密码是普通查看者（看不到管理入口）；
   /// 粘贴 GitHub Token 则验证通过后置管理登录态，管理入口随之可见。
   Future<void> _verifyBaibao() async {
     final guard = PasswordAttemptGuard('baibao');
@@ -220,8 +224,11 @@ class _ModulesPageState extends State<ModulesPage>
       },
     );
     if (!mounted) return;
-    // 验证通过即解锁，并在本次 App 运行内保持；重启后内存态复位才需重新输入。
-    if (ok) setState(() => _baibaoUnlocked = true);
+    // 验证通过即解锁并持久化：输过一次百宝袋码/超级密码后永久免输。
+    if (ok) {
+      await _store.setBaibaoUnlocked();
+      if (mounted) setState(() => _baibaoUnlocked = true);
+    }
   }
 
   /// 启动时静默恢复管理登录态：本机有 Token 且仍有效则管理入口可见；

@@ -452,6 +452,12 @@ class LocalStore extends ChangeNotifier {
 
   Future<void> setTributeUnlocked() => _setting('tributeUnlocked', true);
 
+  /// 百宝袋普通视图是否已解锁（输入百宝袋码/超级码后永久保存，无需重复输入）。
+  /// 管理入口另由有效 GitHub Token 决定，与此无关。
+  bool get baibaoUnlocked => _flag('baibaoUnlocked', false);
+
+  Future<void> setBaibaoUnlocked() => _setting('baibaoUnlocked', true);
+
   bool get adultLockEnabled => _flag('adultLockEnabled', false);
 
   /// 当前是否处于成人片源锁定态（开启且本会话尚未解锁）。

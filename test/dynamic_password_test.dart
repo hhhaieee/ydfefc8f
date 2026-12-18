@@ -2,58 +2,105 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:duanju_app/dynamic_password.dart';
 
 void main() {
-  group('动态密码按北京时间生成', () {
-    // 生成函数接收的 DateTime 参数即代表"北京时间"，直接读取其年月日。
-    // 真实运行时由 beijingNow() 把设备当前时刻换算成北京时间后传入。
+  // 用固定的"北京时间"与固定 nonce 生成，结果可复现，便于断言。
+  final born = DateTime(2026, 12, 18, 22, 39);
 
-    test('百宝袋密码为 ddMM（短码，日+月）', () {
-      expect(baibaoPassword(DateTime(2026, 12, 18, 12)), '1812');
-      expect(baibaoPassword(DateTime(2026, 1, 9, 12)), '0901');
-      expect(baibaoPassword(DateTime(2026, 11, 30, 12)), '3011');
-    });
-
-    test('App 安装密码为 ddMM + 年后两位（长码）', () {
-      expect(appInstallPassword(DateTime(2026, 12, 18, 12)), '181226');
-      expect(appInstallPassword(DateTime(2026, 1, 9, 12)), '090126');
-      expect(appInstallPassword(DateTime(2031, 3, 5, 12)), '050331');
-    });
-
-    test('长码 = 短码 + 年后两位（两个密码的逻辑联系）', () {
-      for (final date in [
-        DateTime(2026, 12, 18, 12),
-        DateTime(2026, 1, 9, 12),
-        DateTime(2031, 3, 5, 12),
-      ]) {
-        final short = baibaoPassword(date);
-        final long = appInstallPassword(date);
-        final yearTail = date.year.toString().padLeft(4, '0').substring(2);
-        expect(long, '$short$yearTail');
-      }
-    });
-
-    test('跨零点：北京时间 19 日 00:30 归到 19 日', () {
-      final justAfterMidnight = DateTime(2026, 12, 19, 0, 30);
-      expect(baibaoPassword(justAfterMidnight), '1912');
-      expect(appInstallPassword(justAfterMidnight), '191226');
-    });
-
+  group('时间基准', () {
     test('beijingNow 基于 UTC+8，与设备本地时区无关', () {
       final now = beijingNow();
       final expected = DateTime.now().toUtc().add(const Duration(hours: 8));
       expect(now.toIso8601String().substring(0, 16),
           expected.toIso8601String().substring(0, 16));
-      expect(baibaoPassword(now), baibaoPassword(expected));
+    });
+  });
+
+  group('App 安装密码（随机时效码）', () {
+    String codeAt(DateTime t, int nonce) => appInstallPassword(t, nonce);
+
+    test('格式为 12 位 Crockford，分 3 段，去 I/L/O/U', () {
+      final raw = codeAt(born, 12345).replaceAll('-', '');
+      expect(codeAt(born, 12345).split('-').length, 3);
+      expect(raw.length, 12);
+      expect(RegExp(r'^[0-9A-HJ-NP-Z]{12}$').hasMatch(raw), isTrue);
     });
 
-    test('校验只接受纯数字当日密码，拒绝旧固定密码', () {
-      final now = beijingNow();
-      expect(matchesBaibaoPassword(baibaoPassword(now)), isTrue);
-      expect(matchesAppInstallPassword(appInstallPassword(now)), isTrue);
-      expect(matchesBaibaoPassword('fafa'), isFalse);
-      expect(matchesAppInstallPassword('caicai'), isFalse);
-      // 两种密码不再互换：短码不能当安装密码，长码不能当百宝袋密码。
-      expect(matchesAppInstallPassword(baibaoPassword(now)), isFalse);
-      expect(matchesBaibaoPassword(appInstallPassword(now)), isFalse);
+    test('不同 nonce 生成不同的码（每次都不同）', () {
+      expect(codeAt(born, 1), isNot(codeAt(born, 2)));
+    });
+
+    test('生成的码在 3 小时窗口内可校验通过，超时失效', () {
+      final code = codeAt(born, 4242);
+      expect(matchesAppInstallPassword(code, born), isTrue);
+      expect(matchesAppInstallPassword(code, born.add(const Duration(hours: 2, minutes: 59))), isTrue);
+      expect(matchesAppInstallPassword(code, born.add(const Duration(hours: 3, minutes: 1))), isFalse);
+      expect(matchesAppInstallPassword(code, born.add(const Duration(days: 1))), isFalse);
+    });
+
+    test('时钟偏差与篡改处理', () {
+      final code = codeAt(born, 77);
+      expect(matchesAppInstallPassword(code, born.add(const Duration(minutes: 1))), isTrue);
+      expect(matchesAppInstallPassword(code, born.subtract(const Duration(minutes: 5))), isFalse);
+      final raw = codeAt(born, 31337).replaceAll('-', '');
+      final tampered = raw.substring(0, 5) + (raw[5] == 'Z' ? 'Y' : 'Z') + raw.substring(6);
+      expect(matchesAppInstallPassword(tampered, born), isFalse);
+    });
+
+    test('忽略大小写、分隔符与易混字符', () {
+      final folded = codeAt(born, 8888).toLowerCase().replaceAll('-', ' ');
+      expect(matchesAppInstallPassword(folded, born), isTrue);
+    });
+  });
+
+  group('百宝袋密码（随机时效码，独立密钥）', () {
+    String codeAt(DateTime t, int nonce) => baibaoPassword(t, nonce);
+
+    test('格式与安装码一致：12 位 Crockford 分 3 段', () {
+      final raw = codeAt(born, 12345).replaceAll('-', '');
+      expect(codeAt(born, 12345).split('-').length, 3);
+      expect(RegExp(r'^[0-9A-HJ-NP-Z]{12}$').hasMatch(raw), isTrue);
+    });
+
+    test('自身时效与篡改校验', () {
+      final code = codeAt(born, 555);
+      expect(matchesBaibaoPassword(code, born), isTrue);
+      expect(matchesBaibaoPassword(code, born.add(const Duration(hours: 2, minutes: 59))), isTrue);
+      expect(matchesBaibaoPassword(code, born.add(const Duration(hours: 3, minutes: 1))), isFalse);
+      final raw = code.replaceAll('-', '');
+      final tampered = raw.substring(0, 5) + (raw[5] == 'Z' ? 'Y' : 'Z') + raw.substring(6);
+      expect(matchesBaibaoPassword(tampered, born), isFalse);
+    });
+  });
+
+  group('两码互不通用', () {
+    test('安装码进不了百宝袋，百宝袋码也进不了 App', () {
+      // 相同 nonce 下用各自密钥生成，签名不同，互不通用。
+      final installCode = appInstallPassword(born, 4242);
+      final baibaoCode = baibaoPassword(born, 4242);
+      expect(installCode, isNot(baibaoCode));
+      expect(matchesBaibaoPassword(installCode, born), isFalse);
+      expect(matchesAppInstallPassword(baibaoCode, born), isFalse);
+    });
+  });
+
+  group('超级密码（两边门禁都认，永久有效）', () {
+    test('App 门禁', () {
+      expect(matchesAppInstallPassword(superPassword, born), isTrue);
+      expect(matchesAppInstallPassword(superPassword, born.add(const Duration(days: 999))), isTrue);
+      expect(matchesAppInstallPassword(superPassword.toLowerCase(), born), isTrue);
+    });
+
+    test('百宝袋门禁', () {
+      expect(matchesBaibaoPassword(superPassword, born), isTrue);
+      expect(matchesBaibaoPassword(superPassword, born.add(const Duration(days: 999))), isTrue);
+    });
+  });
+
+  group('拒绝非法输入', () {
+    test('空串、乱码被拒', () {
+      expect(matchesAppInstallPassword('', born), isFalse);
+      expect(matchesAppInstallPassword('caicai', born), isFalse);
+      expect(matchesBaibaoPassword('', born), isFalse);
+      expect(matchesBaibaoPassword('caicai', born), isFalse);
     });
   });
 }

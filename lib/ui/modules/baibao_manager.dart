@@ -738,7 +738,7 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
               child: Text(
-                tr('按北京时间每天变化，点按生成并复制'),
+                tr('两种密码均 3 小时内有效、互不通用，点按生成并复制'),
                 style: TextStyle(
                   fontSize: 12,
                   color: theme.colorScheme.onSurfaceVariant,

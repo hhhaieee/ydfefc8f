@@ -1452,7 +1452,7 @@ const englishTexts = <String, String>{
   '可见性已更新': 'Visibility updated',
   '显示中': 'Shown',
   '动态密码': 'Dynamic passwords',
-  '按北京时间每天变化，点按生成并复制': 'Changes daily by Beijing time; tap to generate and copy',
+  '两种密码均 3 小时内有效、互不通用，点按生成并复制': 'Both passwords valid for 3 hours and are not interchangeable; tap to generate and copy',
   '已复制': 'Copied',
   'App 安装密码': 'App install password',
   '百宝袋密码': 'Treasure bag password',

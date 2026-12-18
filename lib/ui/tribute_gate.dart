@@ -8,8 +8,8 @@ import 'app_scope.dart';
 import 'widgets/focus_ring.dart';
 
 /// 首次启动门禁：需输入当日安装密码才可使用本应用，避免外人打开。
-/// 口令为按北京时间生成的每日密码（ddMM + 年后两位，忽略首尾空格），验证通过后永久解锁。
-/// 连续输错达到阈值后进入递增锁定，防止暴力试错。
+/// 口令为随机时效安装码（生成后 3 小时内有效），或一把永久超级密码（app 故障兜底）。
+/// 均忽略大小写与分隔符；验证通过后永久解锁。连续输错进入递增锁定，防止暴力试错。
 class TributeGate extends StatefulWidget {
   const TributeGate({super.key, required this.store});
   final LocalStore store;
