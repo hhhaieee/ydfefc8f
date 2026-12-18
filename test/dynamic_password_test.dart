@@ -95,6 +95,35 @@ void main() {
     });
   });
 
+  group('百宝袋（含限制级）密码（独立密钥）', () {
+    String codeAt(DateTime t, int nonce) => baibaoFullPassword(t, nonce);
+
+    test('格式、时效与篡改校验', () {
+      final code = codeAt(born, 666);
+      final raw = code.replaceAll('-', '');
+      expect(raw.length, 12);
+      expect(RegExp(r'^[0-9A-HJ-NP-Z]{12}$').hasMatch(raw), isTrue);
+      expect(matchesBaibaoFullPassword(code, born), isTrue);
+      expect(matchesBaibaoFullPassword(code, born.add(const Duration(hours: 2, minutes: 59))), isTrue);
+      expect(matchesBaibaoFullPassword(code, born.add(const Duration(hours: 3, minutes: 1))), isFalse);
+      final tampered = raw.substring(0, 5) + (raw[5] == 'Z' ? 'Y' : 'Z') + raw.substring(6);
+      expect(matchesBaibaoFullPassword(tampered, born), isFalse);
+    });
+
+    test('与安装码、普通百宝袋码三码互不通用', () {
+      final fullCode = codeAt(born, 4242);
+      expect(matchesBaibaoPassword(fullCode, born), isFalse);
+      expect(matchesAppInstallPassword(fullCode, born), isFalse);
+      expect(matchesBaibaoFullPassword(baibaoPassword(born, 4242), born), isFalse);
+      expect(matchesBaibaoFullPassword(appInstallPassword(born, 4242), born), isFalse);
+    });
+
+    test('超级密码也可通过', () {
+      expect(matchesBaibaoFullPassword(superPassword, born), isTrue);
+      expect(matchesBaibaoFullPassword(superPassword, born.add(const Duration(days: 999))), isTrue);
+    });
+  });
+
   group('拒绝非法输入', () {
     test('空串、乱码被拒', () {
       expect(matchesAppInstallPassword('', born), isFalse);

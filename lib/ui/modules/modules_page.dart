@@ -92,6 +92,7 @@ class _ModulesPageState extends State<ModulesPage>
   bool _batchMode = false;
   final Set<String> _selected = {};
   int _lastTabIndex = 0;
+  var _baibaoUpgradePending = false;
 
   LocalStore get _store => widget.store;
 
@@ -154,8 +155,8 @@ class _ModulesPageState extends State<ModulesPage>
     if (!mounted || _baibaoUnlocked) return;
     // 启动恢复已完成且有效：直接放行，无需重复网络验证。
     if (_baibaoManagerSignedIn) {
+      await _store.setBaibaoUnlockedForever();
       if (mounted) setState(() => _baibaoUnlocked = true);
-      unawaited(_store.setBaibaoUnlockedForever());
       if (_baibaoIndex == null) unawaited(_loadBaibaoIndex());
       return;
     }
@@ -164,12 +165,12 @@ class _ModulesPageState extends State<ModulesPage>
     if (token.isNotEmpty) {
       try {
         await _repository.manageVerifyToken(token);
+        await _store.setBaibaoUnlockedForever();
         if (!mounted) return;
         setState(() {
           _baibaoManagerSignedIn = true;
           _baibaoUnlocked = true;
         });
-        unawaited(_store.setBaibaoUnlockedForever());
         if (_baibaoIndex == null) unawaited(_loadBaibaoIndex());
         return;
       } catch (_) {
@@ -191,6 +192,7 @@ class _ModulesPageState extends State<ModulesPage>
       return;
     }
     var permanentUnlock = false;
+    var fullUnlock = false;
     final ok = await showPasswordDialog(
       context,
       title: '百宝袋',
@@ -204,8 +206,15 @@ class _ModulesPageState extends State<ModulesPage>
         }
         final value = input.trim();
         if (matchesBaibaoPassword(value)) {
-          // 超级密码解锁永久有效；普通百宝袋码仅 30 天。
+          // 超级密码解锁永久有效且含限制级；普通百宝袋码仅 30 天、只看普通模块。
           permanentUnlock = isSuperPassword(value);
+          fullUnlock = permanentUnlock;
+          await guard.reset();
+          return;
+        }
+        if (matchesBaibaoFullPassword(value)) {
+          // 含限制级百宝袋码：30 天有效，可见普通+限制级模块。
+          fullUnlock = true;
           await guard.reset();
           return;
         }
@@ -233,13 +242,16 @@ class _ModulesPageState extends State<ModulesPage>
         await guard.reset();
         _baibaoManagerSignedIn = true;
         permanentUnlock = true;
+        fullUnlock = true;
       },
     );
     if (!mounted) return;
-    // 验证通过即解锁并持久化：普通码 30 天有效；超级密码/Token 永久有效。
+    // 验证通过即解锁并持久化：普通码 30 天；含限制码 30 天；超级密码/Token 永久。
     if (ok) {
       if (permanentUnlock) {
         await _store.setBaibaoUnlockedForever();
+      } else if (fullUnlock) {
+        await _store.setBaibaoFullUnlocked();
       } else {
         await _store.setBaibaoUnlocked();
       }
@@ -261,7 +273,7 @@ class _ModulesPageState extends State<ModulesPage>
     try {
       await _repository.manageVerifyToken(token);
       // 有效 Token 解锁永久有效，不受普通码 30 天限制。
-      unawaited(_store.setBaibaoUnlockedForever());
+      await _store.setBaibaoUnlockedForever();
       if (!_baibaoManagerSignedIn && mounted) {
         setState(() => _baibaoManagerSignedIn = true);
       }
@@ -895,8 +907,14 @@ class _ModulesPageState extends State<ModulesPage>
       }
     }
     final visibility = _baibaoIndex?.visibility ?? const ModuleVisibility();
+    // 普通百宝袋码用户只看普通模块；含限制码/超级码/Token 才能看到限制级模块。
+    final canSeeAdult = _store.baibaoFullUnlocked;
     final listed = latest.values
-        .where((e) => (e.adult ? visibility.adult : visibility.normal))
+        .where(
+          (e) => e.adult
+              ? (canSeeAdult && visibility.adult)
+              : visibility.normal,
+        )
         .where((e) => _matches(e.id, e.name, e.description))
         .toList()
         ..sort((a, b) => a.id.compareTo(b.id));
@@ -1153,14 +1171,49 @@ class _ModulesPageState extends State<ModulesPage>
         description.toLowerCase().contains(query);
   }
 
+  /// 百宝袋搜索栏只用于「普通 → 含限制级」升级：已通过普通码解锁的用户，
+  /// 输入含限制级密码（或超级密码）后升级为含限制级；未解锁时输入不生效。
+  Future<void> _tryUpgradeBaibaoFull(String input) async {
+    if (_tabs.index != _tabIndexBaibao || _baibaoUpgradePending) return;
+    if (!_store.baibaoUnlocked) return;
+    if (!matchesBaibaoFullPassword(input)) return;
+    _baibaoUpgradePending = true;
+    try {
+      if (isSuperPassword(input)) {
+        await _store.setBaibaoUnlockedForever();
+      } else {
+        await _store.setBaibaoFullUnlocked();
+      }
+      if (!mounted) return;
+      _searchController.clear();
+      setState(() {
+        _query = '';
+        _baibaoUnlocked = true;
+      });
+      if (_baibaoIndex == null) unawaited(_loadBaibaoIndex());
+      _show(tr('已解锁限制级模块'));
+    } finally {
+      _baibaoUpgradePending = false;
+    }
+  }
+
   Widget _searchField() => Padding(
     padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
     child: TextField(
       controller: _searchController,
       onChanged: (value) => setState(() => _query = value),
+      onSubmitted: (value) {
+        if (_tabs.index == _tabIndexBaibao) {
+          unawaited(_tryUpgradeBaibaoFull(value));
+        }
+      },
       textInputAction: TextInputAction.search,
       decoration: InputDecoration(
-        hintText: tr('搜索已安装 / 百宝袋模块'),
+        hintText: tr(
+          _tabs.index == _tabIndexBaibao && _baibaoUnlocked
+              ? '搜索百宝袋模块（输入限制级密码升级）'
+              : '搜索已安装 / 百宝袋模块',
+        ),
         prefixIcon: const Icon(Icons.search_rounded),
         suffixIcon: _query.isEmpty
             ? null

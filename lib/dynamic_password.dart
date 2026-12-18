@@ -3,8 +3,9 @@
 // 两类随机时效码，结构相同（12 位 Crockford、生成起 3 小时有效、HMAC 签名），
 // 但用两把不同的内置密钥签名，互不通用：
 // - App 安装码：安装 App 时的门禁。
-// - 百宝袋码：进入百宝袋看普通插件。装了 App 的人拿安装码进不了百宝袋。
-// 另有一把永久超级码，两边门禁都认，作为离线兜底（在百宝袋只进普通视图）。
+// 百宝袋码：进入百宝袋看普通插件；含限制年版另用独立密钥，可看普通+限制级。
+// 装了 App 的人拿安装码进不了百宝袋。
+// 另有一把永久超级码，两边门禁都认，作为离线兜底（在百宝袋可看含限制级，但不含管理权限）。
 
 import 'dart:convert' show utf8;
 import 'dart:math';
@@ -20,12 +21,13 @@ DateTime beijingNow() => DateTime.now().toUtc().add(const Duration(hours: 8));
 // 分开的目的：安装码不能当百宝袋码用（装 App 的人拿安装码进不了百宝袋）。
 const String _installSecret = '3D0F7WJWKK2WCAS84JW9S2QZ8EQSR0PG';
 const String _baibaoSecret = 'K3VZZZYCXYQH80BW3QRVMQZCJF2DPTV8';
+const String _baibaoFullSecret = 'JWS67JC9ATPBF6X7J4JPSQS5HZPC94S8';
 
 // Crockford Base32 字母表：去掉了易混淆的 I/L/O/U。
 const String _alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
 // 超级密码：两边门禁都认，任何时候都可通过，离线可用，作为故障兜底。
-// 抄录下来妥善保存；它不受 3 小时时效限制。在百宝袋里只进普通视图，管理仍需 Token。
+// 抄录下来妥善保存；它不受 3 小时时效限制。在百宝袋可看含限制级模块，管理仍需 Token。
 const String superPassword = 'Z2T7S-P2DC2-M58R2-TQS7P';
 
 /// 判断输入是否为超级密码（忽略大小写、分隔符与易混字符）。
@@ -123,6 +125,14 @@ bool matchesAppInstallPassword(String input, [DateTime? at]) =>
 String baibaoPassword([DateTime? at, int? nonce]) =>
     _generate(_baibaoSecret, at, nonce);
 
-/// 校验百宝袋门禁：接受生效中的百宝袋码，或永久超级码（只进普通视图）。
+/// 校验百宝袋普通门禁：接受生效中的百宝袋码，或永久超级码（只进普通视图）。
 bool matchesBaibaoPassword(String input, [DateTime? at]) =>
     _matches(_baibaoSecret, input, at);
+
+/// 生成一枚百宝袋（含限制级）时效码：结构同上但独立密钥，只给能看限制模块的用户。
+String baibaoFullPassword([DateTime? at, int? nonce]) =>
+    _generate(_baibaoFullSecret, at, nonce);
+
+/// 校验百宝袋（含限制级）门禁：接受生效中的全量码，或永久超级码。
+bool matchesBaibaoFullPassword(String input, [DateTime? at]) =>
+    _matches(_baibaoFullSecret, input, at);

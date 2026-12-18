@@ -738,7 +738,7 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
               child: Text(
-                tr('两种密码均 3 小时内有效、互不通用，点按生成并复制'),
+                tr('安装密码 3 小时内有效；百宝袋密码 30 天有效，分普通/含限制两种权限'),
                 style: TextStyle(
                   fontSize: 12,
                   color: theme.colorScheme.onSurfaceVariant,
@@ -762,10 +762,18 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
                   OutlinedButton.icon(
                     onPressed: () => unawaited(_copyPassword(
                       baibaoPassword(),
-                      tr('百宝袋密码'),
+                      tr('百宝袋密码（普通）'),
                     )),
                     icon: const Icon(Icons.copy_rounded),
-                    label: Text(tr('生成百宝袋密码')),
+                    label: Text(tr('生成百宝袋密码（普通）')),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => unawaited(_copyPassword(
+                      baibaoFullPassword(),
+                      tr('百宝袋密码（含限制）'),
+                    )),
+                    icon: const Icon(Icons.copy_rounded),
+                    label: Text(tr('生成百宝袋密码（含限制）')),
                   ),
                 ],
               ),

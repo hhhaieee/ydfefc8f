@@ -139,9 +139,12 @@ class LocalStore extends ChangeNotifier {
     if (_settings['baibaoUnlocked'] == true &&
         _settings['baibaoUnlockedForever'] != true &&
         _settings['baibaoUnlockedAt'] is! int) {
+      final now = DateTime.now().millisecondsSinceEpoch;
       final migrated = {
         ..._settings,
-        'baibaoUnlockedAt': DateTime.now().millisecondsSinceEpoch,
+        'baibaoUnlockedAt': now,
+        // 旧版不区分权限级别，按“含限制级”宽限 30 天处理。
+        'baibaoFullUnlockedAt': now,
       }..remove('baibaoUnlocked');
       _settings = migrated;
       try {
@@ -472,23 +475,39 @@ class LocalStore extends ChangeNotifier {
   /// 超级密码与 Token 解锁永久有效（存在 baibaoUnlockedForever）。
   static const baibaoUnlockDuration = Duration(days: 30);
 
-  /// 百宝袋普通视图是否已解锁。管理入口另由有效 GitHub Token 决定，与此无关。
-  bool get baibaoUnlocked {
-    if (_flag('baibaoUnlockedForever', false)) return true;
-    final at = _settings['baibaoUnlockedAt'];
+  bool _withinBaibaoWindow(Object? at) {
     if (at is! int) return false;
     final elapsed = DateTime.now().millisecondsSinceEpoch - at;
     return elapsed >= -60000 &&
         elapsed <= baibaoUnlockDuration.inMilliseconds;
   }
 
-  /// 普通百宝袋码验证通过：30 天内有效。
+  /// 百宝袋普通视图是否已解锁（普通码/含限制码 30 天，超级码/Token 永久）。
+  bool get baibaoUnlocked {
+    if (_flag('baibaoUnlockedForever', false)) return true;
+    if (_withinBaibaoWindow(_settings['baibaoFullUnlockedAt'])) return true;
+    return _withinBaibaoWindow(_settings['baibaoUnlockedAt']);
+  }
+
+  /// 百宝袋是否解锁「含限制级模块」视图（含限制码 30 天，超级码/Token 永久）。
+  bool get baibaoFullUnlocked {
+    if (_flag('baibaoUnlockedForever', false)) return true;
+    return _withinBaibaoWindow(_settings['baibaoFullUnlockedAt']);
+  }
+
+  /// 普通百宝袋码验证通过：只看普通模块，30 天内有效。
   Future<void> setBaibaoUnlocked() => _setting(
     'baibaoUnlockedAt',
     DateTime.now().millisecondsSinceEpoch,
   );
 
-  /// 超级密码或有效 Token 验证通过：永久解锁。
+  /// 百宝袋含限制级码验证通过：普通+限制模块可见，30 天内有效。
+  Future<void> setBaibaoFullUnlocked() => _setting(
+    'baibaoFullUnlockedAt',
+    DateTime.now().millisecondsSinceEpoch,
+  );
+
+  /// 超级密码或有效 Token 验证通过：永久解锁（含限制级）。
   Future<void> setBaibaoUnlockedForever() =>
       _setting('baibaoUnlockedForever', true);
 

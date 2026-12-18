@@ -914,6 +914,61 @@ void main() {
       expect(store.baibaoUnlocked, isTrue);
     });
 
+    test('普通码只解锁普通视图，不解锁限制级权限', () async {
+      final store = await openStore();
+      await store.setBaibaoUnlocked();
+      expect(store.baibaoUnlocked, isTrue);
+      expect(store.baibaoFullUnlocked, isFalse);
+    });
+
+    test('含限制码解锁 30 天，到期后两者都失效', () async {
+      final files = temporaryFiles();
+      var store = await openStore(const {}, null, files);
+      await store.setBaibaoFullUnlocked();
+      expect(store.baibaoUnlocked, isTrue);
+      expect(store.baibaoFullUnlocked, isTrue);
+
+      final data = settingsOf(store);
+      data['baibaoFullUnlockedAt'] =
+          DateTime.now().millisecondsSinceEpoch -
+          const Duration(days: 31).inMilliseconds;
+      writeSettings(store, data);
+
+      store = await openStore(const {}, null, files);
+      expect(store.baibaoUnlocked, isFalse);
+      expect(store.baibaoFullUnlocked, isFalse);
+    });
+
+    test('普通升级为含限制级时，30 天从升级那一刻重新算起', () async {
+      final files = temporaryFiles();
+      var store = await openStore(const {}, null, files);
+      await store.setBaibaoUnlocked();
+      // 模拟普通码已经用了 29 天，此时升级为含限制级。
+      final data = settingsOf(store);
+      data['baibaoUnlockedAt'] =
+          DateTime.now().millisecondsSinceEpoch -
+          const Duration(days: 29).inMilliseconds;
+      writeSettings(store, data);
+
+      store = await openStore(const {}, null, files);
+      final beforeUpgrade = DateTime.now().millisecondsSinceEpoch;
+      await store.setBaibaoFullUnlocked();
+      final upgradedAt = settingsOf(store)['baibaoFullUnlockedAt'];
+      expect(upgradedAt, isA<int>());
+      expect((upgradedAt as int) >= beforeUpgrade, isTrue);
+
+      // 原普通码时间戳已超 30 天：升级后的 30 天不受旧时间影响。
+      final expired = settingsOf(store);
+      expired['baibaoUnlockedAt'] =
+          DateTime.now().millisecondsSinceEpoch -
+          const Duration(days: 35).inMilliseconds;
+      writeSettings(store, expired);
+
+      store = await openStore(const {}, null, files);
+      expect(store.baibaoUnlocked, isTrue);
+      expect(store.baibaoFullUnlocked, isTrue);
+    });
+
     test('旧版永久 true 标记迁移为从现在起 30 天', () async {
       final files = temporaryFiles();
       final seed = await openStore(const {}, null, files);
@@ -923,9 +978,11 @@ void main() {
 
       final store = await openStore(const {}, null, files);
       expect(store.baibaoUnlocked, isTrue);
+      expect(store.baibaoFullUnlocked, isTrue);
       final migrated = settingsOf(store);
       expect(migrated['baibaoUnlocked'], isNull);
       expect(migrated['baibaoUnlockedAt'], isA<int>());
+      expect(migrated['baibaoFullUnlockedAt'], isA<int>());
     });
   });
 }
