@@ -150,6 +150,32 @@ func (m *githubMock) handler(t *testing.T) http.Handler {
 				m.repoFiles[repo] = map[string][]byte{}
 			}
 			if r.Method == http.MethodGet {
+				// 目录列举：GET /contents/modules 返回仓库里已有的模块目录列表。
+				if file == "modules" {
+					seen := map[string]bool{}
+					entries := []map[string]any{}
+					for key := range m.repoFiles[repo] {
+						rest := strings.TrimPrefix(key, "modules/")
+						if rest == key {
+							continue
+						}
+						id := strings.SplitN(rest, "/", 2)[0]
+						if id == "" || seen[id] {
+							continue
+						}
+						seen[id] = true
+						entries = append(entries, map[string]any{
+							"name": id, "type": "dir", "path": "modules/" + id,
+						})
+					}
+					if len(entries) == 0 {
+						w.WriteHeader(http.StatusNotFound)
+						io.WriteString(w, `{"message":"Not Found"}`)
+						return
+					}
+					json.NewEncoder(w).Encode(entries)
+					return
+				}
 				data, ok := m.repoFiles[repo][file]
 				if !ok {
 					w.WriteHeader(http.StatusNotFound)
@@ -496,6 +522,61 @@ func TestManageVerifyTokenRequiresRepoWrite(t *testing.T) {
 		m.deadRepos[baibaoManageIndexRepo] = true
 		if _, err := engine.manageVerifyToken(ctx, "tok"); err == nil {
 			t.Fatal("token with no access to repo should be rejected")
+		}
+	})
+}
+
+func TestManageListRemovedAndRestore(t *testing.T) {
+	withGithubMock(t, func(engine *nativeEngine, m *githubMock) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		file := writeTempModule(t, testModuleZip(t, "demo", "1.2"))
+		if _, err := engine.manageUploadModule(ctx, "tok", file); err != nil {
+			t.Fatalf("upload failed: %v", err)
+		}
+		if _, err := engine.manageRemoveModule(ctx, "tok", "demo"); err != nil {
+			t.Fatalf("remove failed: %v", err)
+		}
+		if len(m.modules) != 0 {
+			t.Fatalf("expected empty index after remove, got %+v", m.modules)
+		}
+
+		listed, err := engine.manageListRemovedModules(ctx, "tok")
+		if err != nil {
+			t.Fatalf("list removed failed: %v", err)
+		}
+		items, _ := listed["items"].([]removedModuleSummary)
+		if len(items) != 1 || items[0].ID != "demo" || items[0].Version != "1.2" {
+			t.Fatalf("expected demo 1.2 in removed list, got %+v", items)
+		}
+
+		restored, err := engine.manageRestoreModule(ctx, "tok", "demo")
+		if err != nil {
+			t.Fatalf("restore failed: %v", err)
+		}
+		if restored["id"] != "demo" || restored["version"] != "1.2" {
+			t.Errorf("unexpected restore result: %v", restored)
+		}
+		if len(m.modules) != 1 || m.modules[0].ID != "demo" || m.modules[0].Path != "modules/demo" {
+			t.Fatalf("index not restored: %+v", m.modules)
+		}
+		if len(m.modules[0].SHA256[moduleManifest]) != 64 || len(m.modules[0].SHA256[moduleEntry]) != 64 {
+			t.Error("hashes not recalculated on restore")
+		}
+
+		// 恢复后不应再出现在已下架列表。
+		listed, err = engine.manageListRemovedModules(ctx, "tok")
+		if err != nil {
+			t.Fatalf("second list failed: %v", err)
+		}
+		if items, _ := listed["items"].([]removedModuleSummary); len(items) != 0 {
+			t.Errorf("expected empty removed list, got %+v", items)
+		}
+
+		// 文件已被彻底删除的模块无法恢复，应给出清晰错误。
+		if _, err := engine.manageRestoreModule(ctx, "tok", "ghost"); err == nil ||
+			!strings.Contains(err.Error(), "找不到模块") {
+			t.Errorf("expected missing-file error, got %v", err)
 		}
 	})
 }

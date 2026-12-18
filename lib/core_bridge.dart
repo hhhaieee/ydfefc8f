@@ -225,6 +225,10 @@ abstract class AppRepository {
       throw AppFailure(tr('当前环境不支持管理模块'));
   Future<Map<String, dynamic>> manageDeleteModuleRepo(String token, String id) async =>
       throw AppFailure(tr('当前环境不支持管理模块'));
+  Future<Map<String, dynamic>> manageListRemovedModules(String token) async =>
+      throw AppFailure(tr('当前环境不支持管理模块'));
+  Future<Map<String, dynamic>> manageRestoreModule(String token, String id) async =>
+      throw AppFailure(tr('当前环境不支持管理模块'));
   Future<Map<String, dynamic>> manageSetVisibility(
           String token, bool normal, bool adult) async =>
       throw AppFailure(tr('当前环境不支持管理模块'));
@@ -1222,6 +1226,16 @@ class NativeRepository extends AppRepository {
           String token, String id) async =>
       Map<String, dynamic>.from(await _call(
           {'action': 'manageDeleteModuleRepo', 'token': token, 'source': id}));
+
+  @override
+  Future<Map<String, dynamic>> manageListRemovedModules(String token) async =>
+      Map<String, dynamic>.from(await _call(
+          {'action': 'manageListRemovedModules', 'token': token}));
+
+  @override
+  Future<Map<String, dynamic>> manageRestoreModule(String token, String id) async =>
+      Map<String, dynamic>.from(await _call(
+          {'action': 'manageRestoreModule', 'token': token, 'source': id}));
 
   @override
   Future<Map<String, dynamic>> manageSetVisibility(

@@ -51,13 +51,14 @@ var (
 )
 
 // baibaoIndexMirrorAddresses 按仓库名生成百宝袋索引的各镜像地址。
-// 顺序与 moduleFileAddresses 一致：官方 raw 在前保证权威，镜像兜底在后。
+// 官方 raw 在前保证权威；jsDelivr 对 @main 分支缓存最久（下架/彻底删除后仍可能返回旧索引，
+// 导致「已删除的模块还显示、点安装 404」），因此挪到最后兜底，优先走直通 raw 的 gh-proxy。
 func baibaoIndexMirrorAddresses(repo string) []string {
 	return []string{
 		"https://raw.githubusercontent.com/" + repo + "/main/index.json",
-		"https://cdn.jsdelivr.net/gh/" + repo + "@main/index.json",
 		"https://gh-proxy.com/https://raw.githubusercontent.com/" + repo + "/main/index.json",
 		"https://ghfast.top/https://raw.githubusercontent.com/" + repo + "/main/index.json",
+		"https://cdn.jsdelivr.net/gh/" + repo + "@main/index.json",
 	}
 }
 
@@ -179,15 +180,24 @@ func (engine *nativeEngine) indexedModulePackage(ctx context.Context, id string,
 		}
 		manifest, err := engine.fetchIndexedFile(ctx, entry, mirror, moduleManifest, moduleManifestBytes)
 		if err != nil {
-			return nil, err
+			return nil, moduleFileDownloadError(id, baibao, err)
 		}
 		code, err := engine.fetchIndexedFile(ctx, entry, mirror, moduleEntry, moduleEntryBytes)
 		if err != nil {
-			return nil, err
+			return nil, moduleFileDownloadError(id, baibao, err)
 		}
 		return zipModuleFiles(manifest, code)
 	}
 	return nil, fmt.Errorf("模块索引里没有 %s", id)
+}
+
+// moduleFileDownloadError 把「索引里有、文件却 404」的常见情况翻译成可操作的提示：
+// 多半是模块刚被下架，App 拿到的仍是 CDN 缓存的旧索引。
+func moduleFileDownloadError(id string, baibao bool, err error) error {
+	if baibao && strings.Contains(err.Error(), "HTTP 404") {
+		return fmt.Errorf("模块 %s 可能已下架，请刷新百宝袋索引后重试", id)
+	}
+	return err
 }
 
 func (engine *nativeEngine) fetchIndexedFile(ctx context.Context, entry moduleIndexEntry, mirror int, name string, limit int) ([]byte, error) {

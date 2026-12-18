@@ -423,7 +423,10 @@ class _ModulesPageState extends State<ModulesPage>
     try {
       await work();
     } catch (failure) {
-      _show('$failure');
+      final message = '$failure';
+      _show(message);
+      // 索引里有、文件却已不存在（多半是 CDN 返回了旧索引）：自动重拉百宝袋索引。
+      if (message.contains('已下架')) unawaited(_loadBaibaoIndex());
     } finally {
       if (mounted) setState(() => _busy = false);
       await _refresh();

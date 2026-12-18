@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -685,6 +686,189 @@ func (engine *nativeEngine) manageDeleteModuleRepo(ctx context.Context, token, i
 		return nil, fmt.Errorf("更新索引失败：%w", err)
 	}
 	result := map[string]any{"id": id, "removed": removed, "deletedFiles": deletedFiles}
+	for key, value := range indexSnapshot(index) {
+		result[key] = value
+	}
+	return result, nil
+}
+
+// githubGetRepoFile 通过 GitHub API 读取百宝袋仓库里的单个文件；文件不存在返回 found=false。
+func (engine *nativeEngine) githubGetRepoFile(ctx context.Context, client *http.Client, token, filePath string) ([]byte, bool, error) {
+	body, status, err := githubRequest(ctx, client, token, http.MethodGet,
+		"/repos/"+baibaoManageIndexRepo+"/contents/"+filePath, nil)
+	if err != nil {
+		return nil, false, errors.New("无法连接 GitHub，请检查网络或代理")
+	}
+	if status == http.StatusNotFound {
+		return nil, false, nil
+	}
+	if status < 200 || status >= 300 {
+		return nil, false, githubStatusError(status, body)
+	}
+	var meta struct {
+		Content  string `json:"content"`
+		Encoding string `json:"encoding"`
+	}
+	if err := json.Unmarshal(body, &meta); err != nil {
+		return nil, false, errors.New("文件响应格式无效")
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(meta.Content, "\n", ""))
+	if err != nil {
+		return nil, false, errors.New("文件内容无法解码")
+	}
+	return raw, true, nil
+}
+
+// removedModuleSummary 是已下架模块的摘要：仓库 modules/{id}/ 文件还在，但索引里已没有该 id。
+type removedModuleSummary struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Version     string `json:"version"`
+	Description string `json:"description,omitempty"`
+	Adult       bool   `json:"adult"`
+}
+
+// manageListRemovedModules 列出已下架模块：扫描索引仓库 modules/ 目录，
+// 找出有 manifest.json 但当前索引里没有的模块，供管理页一键恢复上架。
+func (engine *nativeEngine) manageListRemovedModules(ctx context.Context, token string) (map[string]any, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return nil, errors.New("请先填写 GitHub Token")
+	}
+	client := engine.githubClient()
+	index, _, err := githubGetIndex(ctx, client, token, baibaoManageIndexRepo)
+	if err != nil {
+		return nil, err
+	}
+	listed := make(map[string]bool, len(index.Modules))
+	for _, entry := range index.Modules {
+		listed[entry.ID] = true
+	}
+	body, status, err := githubRequest(ctx, client, token, http.MethodGet,
+		"/repos/"+baibaoManageIndexRepo+"/contents/modules", nil)
+	if err != nil {
+		return nil, errors.New("无法连接 GitHub，请检查网络或代理")
+	}
+	items := []removedModuleSummary{}
+	if status == http.StatusNotFound {
+		return map[string]any{"items": items}, nil
+	}
+	if status < 200 || status >= 300 {
+		return nil, githubStatusError(status, body)
+	}
+	var entries []struct {
+		Name string `json:"name"`
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(body, &entries); err != nil {
+		return nil, errors.New("模块目录响应格式无效")
+	}
+	for _, entry := range entries {
+		// 只列出目录；已在索引中的模块不算已下架，无需读取 manifest。
+		if entry.Type != "dir" || !moduleIDPattern.MatchString(entry.Name) || listed[entry.Name] {
+			continue
+		}
+		manifestBytes, found, err := engine.githubGetRepoFile(ctx, client, token,
+			"modules/"+entry.Name+"/"+moduleManifest)
+		if err != nil || !found {
+			continue
+		}
+		var manifest manageManifest
+		if json.Unmarshal(manifestBytes, &manifest) != nil || manifest.ID != entry.Name {
+			continue
+		}
+		items = append(items, removedModuleSummary{
+			ID:          manifest.ID,
+			Name:        strings.TrimSpace(manifest.Name),
+			Version:     manifest.Version,
+			Description: strings.TrimSpace(manifest.Description),
+			Adult:       manifest.Adult,
+		})
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
+	return map[string]any{"items": items}, nil
+}
+
+// manageRestoreModule 把已下架模块重新上架：下架只改索引、不删文件，
+// 这里从仓库 modules/{id}/ 读回 manifest.json 与 main.js，重新计算校验值写回索引。
+func (engine *nativeEngine) manageRestoreModule(ctx context.Context, token, id string) (map[string]any, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return nil, errors.New("请先填写 GitHub Token")
+	}
+	if !moduleIDPattern.MatchString(id) {
+		return nil, errors.New("模块 id 格式无效")
+	}
+	client := engine.githubClient()
+	modulePath := "modules/" + id
+	manifestBytes, found, err := engine.githubGetRepoFile(ctx, client, token, modulePath+"/"+moduleManifest)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fmt.Errorf("仓库里找不到模块 %s 的文件，可能已彻底删除，请重新上传", id)
+	}
+	codeBytes, found, err := engine.githubGetRepoFile(ctx, client, token, modulePath+"/"+moduleEntry)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fmt.Errorf("仓库里缺少模块 %s 的 %s，请重新上传", id, moduleEntry)
+	}
+	var manifest manageManifest
+	if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
+		return nil, errors.New("manifest.json 格式无效")
+	}
+	if manifest.ID != id {
+		return nil, fmt.Errorf("manifest 的 id（%s）与目录不一致，无法恢复上架", manifest.ID)
+	}
+	if manifest.API != moduleAPIVersion {
+		return nil, fmt.Errorf("模块 api 版本应为 %d", moduleAPIVersion)
+	}
+	if _, ok := normalizeModuleTag(manifest.Version); !ok {
+		return nil, errors.New("版本号格式无效，应为 X.Y.Z（如 1.0.0）")
+	}
+	index, _, err := githubGetIndex(ctx, client, token, baibaoManageIndexRepo)
+	if err != nil {
+		return nil, err
+	}
+	entry := moduleIndexEntry{
+		ID:          manifest.ID,
+		Name:        strings.TrimSpace(manifest.Name),
+		Version:     manifest.Version,
+		Description: manifest.Description,
+		API:         manifest.API,
+		Adult:       manifest.Adult,
+		Repo:        baibaoManageIndexRepo,
+		Path:        modulePath,
+		SHA256: map[string]string{
+			moduleManifest: sha256Hex(manifestBytes),
+			moduleEntry:    sha256Hex(codeBytes),
+		},
+	}
+	if !entry.usable() {
+		return nil, errors.New("模块信息不完整，无法恢复上架")
+	}
+	kept := make([]moduleIndexEntry, 0, len(index.Modules)+1)
+	for _, item := range index.Modules {
+		if item.ID != id {
+			kept = append(kept, item)
+		}
+	}
+	index.Modules = append(kept, entry)
+	indexRaw, err := json.MarshalIndent(index, "", "  ")
+	if err != nil {
+		return nil, errors.New("生成索引文件失败")
+	}
+	if err := githubPutFile(ctx, client, token, baibaoManageIndexRepo, "index.json", "main", indexRaw); err != nil {
+		return nil, fmt.Errorf("更新索引失败：%w", err)
+	}
+	result := map[string]any{
+		"id":      entry.ID,
+		"name":    entry.Name,
+		"version": entry.Version,
+		"path":    modulePath,
+	}
 	for key, value := range indexSnapshot(index) {
 		result[key] = value
 	}

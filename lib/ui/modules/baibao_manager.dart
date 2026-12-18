@@ -88,6 +88,11 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
   // 正在从本地恢复并静默验证 Token；此期间不闪现登录界面。
   bool _restoring = true;
   String? _removeId;
+  // 已下架模块（仓库文件还在、索引里没有），供管理页一键恢复上架。
+  List<Map<String, dynamic>> _removed = const [];
+  bool _loadingRemoved = false;
+  String? _removedError;
+  int _removedRequest = 0;
   // 本次会话是否改动过索引；关闭窗口时回传父页面，让它刷新百宝袋列表。
   bool _dirty = false;
   // 全局分类可见性：控制所有用户在百宝袋能看到哪些分类的模块。
@@ -138,6 +143,45 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
         _removeId = null;
       }
     });
+    // 索引变化后（下架/删除/上传/恢复）已下架列表也会变化，顺手刷新。
+    if (_login != null && _manageToken.isNotEmpty) {
+      unawaited(_loadRemoved());
+    }
+  }
+
+  /// 管理操作统一使用的 Token（三个输入框在登录/恢复后都已回填）。
+  String get _manageToken => _removeToken.text.trim().isNotEmpty
+      ? _removeToken.text.trim()
+      : _uploadToken.text.trim();
+
+  /// 读取已下架模块：仓库 modules/ 里有文件、但当前索引里没有的模块。
+  Future<void> _loadRemoved([String? tokenOverride]) async {
+    if (!mounted) return;
+    final token = (tokenOverride ?? _manageToken).trim();
+    if (token.isEmpty) return;
+    final request = ++_removedRequest;
+    setState(() {
+      _loadingRemoved = true;
+      _removedError = null;
+    });
+    try {
+      final result = await widget.repository.manageListRemovedModules(token);
+      if (!mounted || request != _removedRequest) return;
+      final rows = result['items'];
+      setState(() {
+        _removed = [
+          for (final row in rows is List ? rows : const [])
+            if (row is Map) Map<String, dynamic>.from(row),
+        ];
+        _loadingRemoved = false;
+      });
+    } catch (failure) {
+      if (!mounted || request != _removedRequest) return;
+      setState(() {
+        _removedError = '$failure';
+        _loadingRemoved = false;
+      });
+    }
   }
 
   @override
@@ -217,6 +261,8 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
       if (mounted) {
         setState(() => _login = result['login'] as String?);
       }
+      // 登录成功后加载已下架模块列表。
+      unawaited(_loadRemoved(token));
     } catch (failure) {
       final message = '$failure';
       // 明确失效（401/403）才清除保存的 Token，网络波动则保留。
@@ -237,10 +283,14 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
   Future<void> _signOut() async {
     await _clearSavedToken();
     if (!mounted) return;
+    _removedRequest++;
     setState(() {
       _login = null;
       _error = null;
       _removeId = null;
+      _removed = const [];
+      _removedError = null;
+      _loadingRemoved = false;
     });
     _notify(tr('已退出登录'));
   }
@@ -451,6 +501,55 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
       _applyIndexSnapshot(result);
     } catch (failure) {
       _notify('${tr('删除失败')}：$failure');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// 恢复上架：把已下架模块重新写回索引。下架只改索引不删文件，
+  /// 这里让 JSON 后端从仓库读回 manifest.json 与 main.js 并重算校验值。
+  Future<void> _restore(String id) async {
+    final token = _manageToken;
+    if (_login == null || token.isEmpty) {
+      _notify(tr('请先验证 Token'));
+      return;
+    }
+    final row = _removed.firstWhere(
+      (item) => '${item['id']}' == id,
+      orElse: () => const <String, dynamic>{},
+    );
+    final label = '${row['name'] ?? id} ${row['version'] ?? ''}'.trim();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: Text(tr('确认恢复上架')),
+        content: Text('${tr('将模块重新加入百宝袋索引')} "$id"？\n${tr('仓库文件仍在，无需重新上传。')}'),
+        actions: [
+          FocusRing(
+            radius: 20,
+            child: TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(tr('取消')),
+            ),
+          ),
+          FocusRing(
+            radius: 20,
+            child: FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(tr('恢复上架')),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      final result = await widget.repository.manageRestoreModule(token, id);
+      _notify('${tr('已恢复上架')} ${result['name'] ?? label} ${result['version'] ?? ''}'.trim());
+      _applyIndexSnapshot(result);
+    } catch (failure) {
+      _notify('${tr('恢复上架失败')}：$failure');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -724,6 +823,88 @@ class _BaibaoManagerState extends State<_BaibaoManager> {
                   ],
                 ),
               ),
+              const Divider(height: 24),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 8, 4),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '${tr('已下架模块')}（${_removed.length}）',
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    if (_loadingRemoved)
+                      const Padding(
+                        padding: EdgeInsets.all(12),
+                        child: SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      )
+                    else
+                      IconButton(
+                        tooltip: tr('刷新已下架模块'),
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.refresh_rounded, size: 20),
+                        onPressed: _busy ? null : () => _loadRemoved(),
+                      ),
+                  ],
+                ),
+              ),
+              if (_removedError != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                  child: Text(
+                    '${tr('读取已下架模块失败')}：$_removedError',
+                    style: TextStyle(fontSize: 12, color: theme.colorScheme.error),
+                  ),
+                )
+              else if (!_loadingRemoved && _removed.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                  child: Text(
+                    tr('暂无已下架模块（彻底删除的模块不在此列）'),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                )
+              else
+                for (final row in _removed)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 2, 16, 4),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '${row['name'] ?? row['id']} ${row['version'] ?? ''}'.trim(),
+                                style: const TextStyle(fontWeight: FontWeight.w600),
+                              ),
+                              Text(
+                                '${row['id']}${row['adult'] == true ? ' · ${tr('限制')}' : ''}',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: _busy ? null : () => _restore('${row['id']}'),
+                          icon: const Icon(Icons.restore_rounded, size: 18),
+                          label: Text(tr('恢复上架')),
+                        ),
+                      ],
+                    ),
+                  ),
+              const SizedBox(height: 10),
             ],
           ),
           const SizedBox(height: 16),

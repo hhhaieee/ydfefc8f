@@ -363,7 +363,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 	duration := 60 * time.Second
 	if input.Action == "moveDownloads" || input.Action == "deleteAllData" {
 		duration = 10 * time.Minute
-	} else if input.Action == "manageVerifyToken" || input.Action == "manageUploadModule" || input.Action == "manageUploadInstalledModule" || input.Action == "manageSetVisibility" || input.Action == "manageRemoveModule" || input.Action == "manageDeleteModuleRepo" {
+	} else if input.Action == "manageVerifyToken" || input.Action == "manageUploadModule" || input.Action == "manageUploadInstalledModule" || input.Action == "manageSetVisibility" || input.Action == "manageRemoveModule" || input.Action == "manageDeleteModuleRepo" || input.Action == "manageListRemovedModules" || input.Action == "manageRestoreModule" {
 		duration = 3 * time.Minute
 	} else if input.Action == "cacheDownloadDanmaku" {
 		duration = 2 * time.Minute
@@ -437,6 +437,10 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.manageRemoveModule(ctx, input.Token, input.Source)
 	case "manageDeleteModuleRepo":
 		return engine.manageDeleteModuleRepo(ctx, input.Token, input.Source)
+	case "manageListRemovedModules":
+		return engine.manageListRemovedModules(ctx, input.Token)
+	case "manageRestoreModule":
+		return engine.manageRestoreModule(ctx, input.Token, input.Source)
 	case "sourceDevices":
 		return engine.sourceDevices(ctx, nativeActionSource(input), input.Command == "register")
 	case "soraniAccount", "sourceAccount":

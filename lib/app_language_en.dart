@@ -1513,5 +1513,16 @@ const englishTexts = <String, String>{
   '此操作不可撤销，仓库本身与其它模块不受影响。': 'This cannot be undone. The repository itself and other modules are not affected.',
   '，删除文件数': ', files deleted',
   '彻底删除模块文件': 'Delete module files permanently',
+  '已下架模块': 'Removed modules',
+  '刷新已下架模块': 'Refresh removed modules',
+  '读取已下架模块失败': 'Failed to load removed modules',
+  '暂无已下架模块（彻底删除的模块不在此列）':
+      'No removed modules (permanently deleted modules are not listed)',
+  '确认恢复上架': 'Confirm restore',
+  '将模块重新加入百宝袋索引': 'Add module back to the bag index',
+  '仓库文件仍在，无需重新上传。': 'The repository files are still there; no re-upload needed.',
+  '恢复上架': 'Restore',
+  '已恢复上架': 'Restored',
+  '恢复上架失败': 'Restore failed',
   '当前环境不支持管理模块': 'Module management is not supported in this environment',
 };
