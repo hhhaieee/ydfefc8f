@@ -68,6 +68,9 @@ String get _unreadable =>
 
 String _userFile(String id, String name) => 'users/$id/$name.json';
 
+/// 代理连通性检测的默认目标地址：新安装且从未设置时生效；用户主动清空（存空串）后不再兜底。
+const String defaultProxyPingTarget = 'https://www.google.com';
+
 List<Object?> _list(Object? value) => value is List ? value : const [];
 Map<String, Object?> _map(Object? value) =>
     value is Map ? Map<String, Object?>.from(value) : {};
@@ -670,7 +673,8 @@ class LocalStore extends ChangeNotifier {
   /// 仅保存在本机，不写入备份。空字符串表示未设置。
   String get proxyPingTarget {
     final value = _settings['proxyPingTarget'];
-    return value is String ? value.trim() : '';
+    // 从未写过该配置（新安装）时用默认检测地址；主动清空（空串）则尊重用户的清空。
+    return value is String ? value.trim() : defaultProxyPingTarget;
   }
 
   Future<void> setProxyPingTarget(String value) =>

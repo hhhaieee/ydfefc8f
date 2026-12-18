@@ -1153,8 +1153,9 @@ const englishTexts = <String, String>{
       'If you don\'t agree to these terms, **stop using and uninstall this app immediately.**',
   '保存失败：{0}': 'Save failed: {0}',
   '{0} 使用条款': '{0} Terms of Use',
-  '请逐条阅读并勾选，全部勾选后才能继续。':
-      'Read and check each item; you can continue once all are checked.',
+  '请阅读以下条款并勾选同意后继续。':
+      'Please read the following terms and check to agree before continuing.',
+  '我已阅读并同意以上条款': 'I have read and agree to the above terms',
   '同意并继续（{0} 秒）': 'Agree and continue ({0}s)',
   '同意并继续': 'Agree and continue',
   '检查更新失败：{0}': 'Update check failed: {0}',

@@ -39,7 +39,7 @@ class TermsPage extends StatefulWidget {
 }
 
 class _TermsPageState extends State<TermsPage> {
-  final _checked = List.filled(_clauses.length, false);
+  var _agreed = false;
   late final Timer _timer;
   var _remaining = 15;
   var _busy = false;
@@ -61,9 +61,7 @@ class _TermsPageState extends State<TermsPage> {
 
   bool get _reading => _remaining > 0;
 
-  bool get _allChecked => _checked.every((checked) => checked);
-
-  void _toggle(int index) => setState(() => _checked[index] = !_checked[index]);
+  void _toggleAgreed() => setState(() => _agreed = !_agreed);
 
   Future<void> _accept() async {
     setState(() => _busy = true);
@@ -115,68 +113,65 @@ class _TermsPageState extends State<TermsPage> {
                     ),
                   ),
                   Text(
-                    tr('请逐条阅读并勾选，全部勾选后才能继续。'),
+                    tr('请阅读以下条款并勾选同意后继续。'),
                     textAlign: TextAlign.center,
                     style: body?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
                   ),
                   for (final (index, clause) in _clauses.indexed)
-                    MergeSemantics(
-                      child: FocusRing(
-                        radius: 8,
-                        scale: 1,
-                        child: Material(
-                          type: MaterialType.transparency,
-                          borderRadius: BorderRadius.circular(8),
-                          clipBehavior: Clip.antiAlias,
-                          child: InkWell(
-                            autofocus: television && index == 0,
-                            focusColor: television ? Colors.transparent : null,
-                            onTap: _busy ? null : () => _toggle(index),
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                ExcludeFocus(
-                                  child: Checkbox(
-                                    value: _checked[index],
-                                    onChanged: _busy
-                                        ? null
-                                        : (_) => _toggle(index),
-                                  ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Text.rich(
+                        TextSpan(
+                          text: '${index + 1}. ',
+                          children: [
+                            for (final (part, text)
+                                in clause.split('**').indexed)
+                              TextSpan(
+                                text: text,
+                                style: part.isOdd ? emphasis : null,
+                              ),
+                          ],
+                        ),
+                        style: body,
+                      ),
+                    ),
+                  const SizedBox(height: 8),
+                  MergeSemantics(
+                    child: FocusRing(
+                      radius: 8,
+                      scale: 1,
+                      child: Material(
+                        type: MaterialType.transparency,
+                        borderRadius: BorderRadius.circular(8),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          autofocus: television,
+                          focusColor: television ? Colors.transparent : null,
+                          onTap: _busy ? null : _toggleAgreed,
+                          child: Row(
+                            children: [
+                              ExcludeFocus(
+                                child: Checkbox(
+                                  value: _agreed,
+                                  onChanged: _busy
+                                      ? null
+                                      : (_) => _toggleAgreed(),
                                 ),
-                                Expanded(
-                                  child: Padding(
-                                    padding: const EdgeInsets.fromLTRB(
-                                      0,
-                                      12,
-                                      8,
-                                      12,
-                                    ),
-                                    child: Text.rich(
-                                      TextSpan(
-                                        text: '${index + 1}. ',
-                                        children: [
-                                          for (final (part, text)
-                                              in clause.split('**').indexed)
-                                            TextSpan(
-                                              text: text,
-                                              style: part.isOdd
-                                                  ? emphasis
-                                                  : null,
-                                            ),
-                                        ],
-                                      ),
-                                      style: body,
-                                    ),
-                                  ),
+                              ),
+                              Expanded(
+                                child: Text(
+                                  tr('我已阅读并同意以上条款'),
+                                  style: body,
                                 ),
-                              ],
-                            ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
                     ),
+                  ),
                   const SizedBox(height: 8),
                   FocusRing(
                     radius: 24,
@@ -186,7 +181,7 @@ class _TermsPageState extends State<TermsPage> {
                           Size.fromHeight(48),
                         ),
                       ),
-                      onPressed: !_reading && _allChecked && !_busy
+                      onPressed: !_reading && _agreed && !_busy
                           ? _accept
                           : null,
                       child: Text(

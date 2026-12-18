@@ -257,21 +257,21 @@ class _SourceDiagnosisViewState extends State<SourceDiagnosisView> {
         onDeleteSaved: (address) async {
           final action = await showDialog<String>(
             context: context,
-            builder: (_) => AlertDialog(
+            builder: (dialogContext) => AlertDialog(
               title: const Text('代理详情'),
               content: Text(address),
               actions: [
                 FocusRing(
                   radius: 20,
                   child: TextButton(
-                    onPressed: () => Navigator.pop(context),
+                    onPressed: () => Navigator.pop(dialogContext),
                     child: const Text('关闭'),
                   ),
                 ),
                 FocusRing(
                   radius: 20,
                   child: FilledButton(
-                    onPressed: () => Navigator.pop(context, 'delete'),
+                    onPressed: () => Navigator.pop(dialogContext, 'delete'),
                     child: const Text('删除'),
                   ),
                 ),
