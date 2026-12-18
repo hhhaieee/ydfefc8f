@@ -788,7 +788,7 @@ class _ModulesPageState extends State<ModulesPage>
     ];
     if (sortable) {
       return _reorderable(
-        modules!,
+        modules,
         header,
         (module) => card(module, dragHandle: true),
       );

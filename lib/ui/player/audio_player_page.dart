@@ -179,22 +179,6 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
     ),
   );
 
-  Future<void> _openSeasons({bool reopenEpisodes = true}) async {
-    DramaSeason? picked;
-    await showPlayerSheet(
-      context,
-      fitContent: true,
-      (_) =>
-          SeasonSheet(session: _session, onSeason: (season) => picked = season),
-    );
-    if (!mounted) return;
-    if (picked case final season?) {
-      await _switchSeason(season);
-    } else if (reopenEpisodes) {
-      await _openEpisodes();
-    }
-  }
-
   Future<void> _openSeasonsMenu(BuildContext anchor) async {
     final seasons = _session.detail.seasons;
     final current = _session.detail.drama.id;

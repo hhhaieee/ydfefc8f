@@ -31,13 +31,9 @@ var (
 		"https://edgeone.gh-proxy.org/https://raw.githubusercontent.com/guoapp-modules/index/main/index.json",
 		"https://ghfast.top/https://raw.githubusercontent.com/guoapp-modules/index/main/index.json",
 	}
-	// 「百宝袋」在线仓库：用户自建 GitHub 仓库，插件只保留每个 id 的最新版本。
-	baibaoIndexAddresses = []string{
-		"https://raw.githubusercontent.com/hhhaieee/l7yw8eyh3/main/index.json",
-		"https://cdn.jsdelivr.net/gh/hhhaieee/l7yw8eyh3@main/index.json",
-		"https://gh-proxy.com/https://raw.githubusercontent.com/hhhaieee/l7yw8eyh3/main/index.json",
-		"https://ghfast.top/https://raw.githubusercontent.com/hhhaieee/l7yw8eyh3/main/index.json",
-	}
+	// 「百宝袋」在线仓库：地址由 baibaoRepo() 生成，与写操作共用同一个仓库变量，
+	// 迁移仓库时只需注入 BAIBAO_REPO。
+	baibaoIndexAddresses = baibaoIndexMirrorAddresses(baibaoRepo())
 	moduleFileAddresses = []string{
 		"https://raw.githubusercontent.com/%s/%s/%s",
 		"https://cdn.jsdelivr.net/gh/%s@%s/%s",
@@ -53,6 +49,17 @@ var (
 	moduleIndexPath = regexp.MustCompile(`^modules/[a-z0-9][a-z0-9_-]*$`)
 	moduleIndexHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
+
+// baibaoIndexMirrorAddresses 按仓库名生成百宝袋索引的各镜像地址。
+// 顺序与 moduleFileAddresses 一致：官方 raw 在前保证权威，镜像兜底在后。
+func baibaoIndexMirrorAddresses(repo string) []string {
+	return []string{
+		"https://raw.githubusercontent.com/" + repo + "/main/index.json",
+		"https://cdn.jsdelivr.net/gh/" + repo + "@main/index.json",
+		"https://gh-proxy.com/https://raw.githubusercontent.com/" + repo + "/main/index.json",
+		"https://ghfast.top/https://raw.githubusercontent.com/" + repo + "/main/index.json",
+	}
+}
 
 type moduleIndexEntry struct {
 	ID          string            `json:"id"`

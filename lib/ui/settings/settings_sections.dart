@@ -1240,8 +1240,8 @@ class _PingTargetDialogState extends State<_PingTargetDialog> {
   }
 
   void _submit() {
-    final value = _target.text.trim();
-    if (value.isNotEmpty) Navigator.pop(context, value);
+    // 留空也返回空串，交给上层存为「未设置」；取消按钮仍返回 null 表示不修改。
+    Navigator.pop(context, _target.text.trim());
   }
 
   @override

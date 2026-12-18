@@ -22,10 +22,26 @@ import (
 // 百宝袋管理：用用户自己的 GitHub Token 通过 GitHub REST API 上传/下架模块。
 // 所有请求都带 Bearer Token，Token 只在单次请求内使用，不落盘、不写日志。
 const (
-	githubAPIBase         = "https://api.github.com"
-	baibaoManageIndexRepo = "hhhaieee/l7yw8eyh3"
-	githubAPIBytes        = 8 << 20
+	githubAPIBase  = "https://api.github.com"
+	githubAPIBytes = 8 << 20
+	// 默认百宝袋仓库。编译期可用 -X .../nativeBaibaoRepo 覆盖，便于迁移仓库无需改源码。
+	defaultBaibaoRepo = "hhhaieee/l7yw8eyh3"
 )
+
+// nativeBaibaoRepo 由构建脚本通过 -ldflags -X 注入，为空时用默认值。
+var nativeBaibaoRepo = ""
+
+// baibaoRepo 返回当前生效的百宝袋仓库：优先用注入值，否则用默认值。
+func baibaoRepo() string {
+	if repo := strings.TrimSpace(nativeBaibaoRepo); repo != "" {
+		return repo
+	}
+	return defaultBaibaoRepo
+}
+
+// baibaoManageIndexRepo 是当前生效的百宝袋仓库。
+// 保持为包级变量，使下方所有既有引用无需改动。
+var baibaoManageIndexRepo = baibaoRepo()
 
 // githubAPIBaseOverride 仅用于单元测试替换 base 地址。
 var githubAPIBaseOverride = ""
@@ -317,6 +333,28 @@ func (engine *nativeEngine) manageVerifyToken(ctx context.Context, token string)
 	}
 	if json.Unmarshal(body, &user) != nil || strings.TrimSpace(user.Login) == "" {
 		return nil, errors.New("无法读取 GitHub 账号信息")
+	}
+
+	// Token 有效还不够：必须确认它对百宝袋仓库有写权限，否则用户进到管理界面后
+	// 上传/下架才会失败。GitHub 的 /repos/{owner}/{repo} 返回 permissions.push，
+	// 对 classic 与 fine-grained token 都可靠。
+	repoBody, repoStatus, repoErr := githubRequest(ctx, client, token, http.MethodGet, "/repos/"+baibaoManageIndexRepo, nil)
+	if repoErr != nil {
+		return nil, errors.New("无法确认仓库权限，请检查网络或代理")
+	}
+	if repoStatus == http.StatusNotFound || repoStatus == http.StatusForbidden {
+		return nil, fmt.Errorf("Token 无权访问模块仓库 %s，请确认仓库存在并使用有 repo 权限的 Token", baibaoManageIndexRepo)
+	}
+	if repoStatus < 200 || repoStatus >= 300 {
+		return nil, githubStatusError(repoStatus, repoBody)
+	}
+	var repoInfo struct {
+		Permissions struct {
+			Push bool `json:"push"`
+		} `json:"permissions"`
+	}
+	if json.Unmarshal(repoBody, &repoInfo) != nil || !repoInfo.Permissions.Push {
+		return nil, fmt.Errorf("Token 对模块仓库 %s 没有写权限，请在生成 Token 时勾选 repo 权限", baibaoManageIndexRepo)
 	}
 	return map[string]any{"login": user.Login}, nil
 }

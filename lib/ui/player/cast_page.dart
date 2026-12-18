@@ -592,7 +592,6 @@ class _AirPlayPageState extends State<AirPlayPage> {
   String _state = 'loading';
   double _position = 0;
   double _duration = 0;
-  bool _started = false;
   bool _closing = false;
 
   PlaybackSession get _session => widget.session;
@@ -612,12 +611,11 @@ class _AirPlayPageState extends State<AirPlayPage> {
   }
 
   Future<void> _start() async {
-    final ok = await AirPlay.instance.play(
+    await AirPlay.instance.play(
       url: widget.url,
       title: widget.title,
       position: _session.currentPosition,
     );
-    if (mounted) setState(() => _started = ok);
   }
 
   Future<void> _poll() async {
@@ -625,7 +623,6 @@ class _AirPlayPageState extends State<AirPlayPage> {
     try {
       final status = await AirPlay.instance.status();
       if (!mounted || _closing) return;
-      if (status.state != 'stopped') _started = true;
       setState(() {
         _state = status.state;
         _position = status.position / 1000;

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -100,6 +101,7 @@ type githubMock struct {
 	tags      map[string]string
 	deleted   map[string]bool
 	deadRepos  map[string]bool
+	noPushRepo bool
 	visibility moduleVisibility
 	created    int
 }
@@ -203,7 +205,8 @@ func (m *githubMock) handler(t *testing.T) http.Handler {
 				io.WriteString(w, `{"message":"Not Found"}`)
 				return
 			}
-			io.WriteString(w, `{"default_branch":"main"}`)
+			push := !m.noPushRepo
+			io.WriteString(w, `{"default_branch":"main","permissions":{"push":`+strconv.FormatBool(push)+`}}`)
 		default:
 			// 兜底：把 /repos/{owner}/{repo} 视为 default_branch 查询。
 			if r.Method == http.MethodGet && strings.HasPrefix(p, "/repos/") && strings.Count(p, "/") == 3 {
@@ -462,6 +465,37 @@ func TestManageDeleteDeletesFilesNotRepo(t *testing.T) {
 		// 再次删除已不存在的模块应报错。
 		if _, err := engine.manageDeleteModuleRepo(ctx, "tok", "vipmov"); err == nil {
 			t.Error("deleting absent module should fail")
+		}
+	})
+}
+
+func TestManageVerifyTokenRequiresRepoWrite(t *testing.T) {
+	ctx := context.Background()
+
+	// 仓库存在且 Token 有 push 权限：验证通过，返回登录名。
+	withGithubMock(t, func(engine *nativeEngine, m *githubMock) {
+		result, err := engine.manageVerifyToken(ctx, "tok")
+		if err != nil {
+			t.Fatalf("token with push access should pass: %v", err)
+		}
+		if result["login"] != "hhhaieee" {
+			t.Errorf("expected login hhhaieee, got %v", result["login"])
+		}
+	})
+
+	// Token 有效但对仓库无 push 权限：必须拒绝，避免进管理界面后操作才失败。
+	withGithubMock(t, func(engine *nativeEngine, m *githubMock) {
+		m.noPushRepo = true
+		if _, err := engine.manageVerifyToken(ctx, "tok"); err == nil {
+			t.Fatal("token without push access should be rejected")
+		}
+	})
+
+	// 仓库不可访问（404）：拒绝并提示。
+	withGithubMock(t, func(engine *nativeEngine, m *githubMock) {
+		m.deadRepos[baibaoManageIndexRepo] = true
+		if _, err := engine.manageVerifyToken(ctx, "tok"); err == nil {
+			t.Fatal("token with no access to repo should be rejected")
 		}
 	})
 }

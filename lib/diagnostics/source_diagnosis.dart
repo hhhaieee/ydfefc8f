@@ -3,7 +3,6 @@ import 'dart:io';
 
 import '../core_bridge.dart';
 import '../models.dart';
-import '../ranking_models.dart';
 
 /// 「数据源诊断」数据层：只调用 App 已有的片源能力并计时，不实现取流逻辑。
 /// 设计对齐黑果夜剧的同名功能，但适配本项目的数据驱动片源模型。
@@ -162,8 +161,7 @@ class DeviceClock {
         : age > 60
         ? '${age ~/ 60} 分钟前'
         : '$age 秒前';
-    return '设备已就绪 · 注册于$ageText'
-        + (stale(source) ? ' · ⚠️ 超过 7 分钟，取流可能被软拒' : ' · 会话新鲜');
+    return '设备已就绪 · 注册于$ageText${stale(source) ? ' · ⚠️ 超过 7 分钟，取流可能被软拒' : ' · 会话新鲜'}';
   }
 }
 
@@ -417,7 +415,7 @@ class SourceDiagnostics {
         page = await _search(site);
         first = page!.items.isEmpty ? null : page!.items.first;
         if (first == null) throw DiagnosisFailure('返回 0 条结果');
-        return '${page!.items.length} 条' + (page!.hasMore ? ' · 有下一页' : '');
+        return '${page!.items.length} 条${page!.hasMore ? ' · 有下一页' : ''}';
       }),
     );
     if (first == null) {
@@ -434,8 +432,7 @@ class SourceDiagnostics {
             page: 2,
             force: true,
           );
-          return '第 2 页 ${next.items.length} 条'
-              + (next.hasMore ? ' · 仍有更多' : '');
+          return '第 2 页 ${next.items.length} 条${next.hasMore ? ' · 仍有更多' : ''}';
         }, essential: false),
       );
     }
@@ -652,7 +649,7 @@ class SourceDiagnostics {
       final result = entry.value;
       if (!result.done) continue;
       final origin = result.source == DiagnosisSource.quick ? '开始' : '完整';
-      lines.add('【${entry.key.name}】${origin}检测 · ${result.health.label} · ${result.summary}');
+      lines.add('【${entry.key.name}】$origin检测 · ${result.health.label} · ${result.summary}');
       for (final step in result.steps) {
         final role = step.essential ? '' : '（参考）';
         lines.add(

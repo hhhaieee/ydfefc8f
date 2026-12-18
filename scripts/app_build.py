@@ -39,6 +39,9 @@ class AppBuild:
         project = os.environ.get('PROJECT_URL', '').strip()
         if project:
             flags += ' -X duanjuapp/native/core.nativeProjectURL=' + project
+        baibao_repo = os.environ.get('BAIBAO_REPO', '').strip()
+        if baibao_repo:
+            flags += ' -X duanjuapp/native/core.nativeBaibaoRepo=' + baibao_repo
         return flags
 
 

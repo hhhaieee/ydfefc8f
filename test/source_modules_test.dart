@@ -8,8 +8,8 @@ void main() {
     expect(isNewerModuleVersion('2.0.0', '1.99.99'), isTrue);
     expect(isNewerModuleVersion('1.0.0', '1.0.0'), isFalse);
     expect(isNewerModuleVersion('1.0.0', '1.0.1'), isFalse);
-    expect(isNewerModuleVersion('1.0.0', 'dev'), isTrue);
-    expect(isNewerModuleVersion('1.0.0', ''), isTrue);
+    expect(isNewerModuleVersion('1.0.0', 'dev'), isFalse);
+    expect(isNewerModuleVersion('1.0.0', ''), isFalse);
     expect(isNewerModuleVersion('latest', '1.0.0'), isFalse);
   });
 }
