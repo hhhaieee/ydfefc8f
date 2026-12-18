@@ -139,3 +139,34 @@ func TestParseBaibaoVisibility(t *testing.T) {
 		t.Fatalf("empty visibility should default to both true, got %+v", got)
 	}
 }
+
+func TestParseIndexDedupesSameIDByLatestVersion(t *testing.T) {
+	hash := strings.Repeat("a", 64)
+	entry := func(id, version, path string) moduleIndexEntry {
+		return moduleIndexEntry{
+			ID: id, Name: id, Version: version, API: moduleAPIVersion,
+			Repo: "owner/repo", Path: path,
+			SHA256: map[string]string{moduleManifest: hash, moduleEntry: hash},
+		}
+	}
+	raw, err := json.Marshal(map[string]any{
+		"format": moduleIndexFormat,
+		"modules": []moduleIndexEntry{
+			entry("chaoliu", "1.11.0", "modules/chaoliu"),
+			entry("other", "1.0.0", "modules/other"),
+			entry("chaoliu", "1.11.2", "modules/chaoliu"),
+			entry("chaoliu", "1.9.9", "modules/chaoliu"),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := parseModuleIndex(raw)
+	if err != nil || len(plain) != 2 || plain[0].ID != "chaoliu" || plain[0].Version != "1.11.2" || plain[1].ID != "other" {
+		t.Fatalf("module index dedupe = %+v, %v", plain, err)
+	}
+	baibao, _, err := parseBaibaoIndex(raw)
+	if err != nil || len(baibao) != 2 || baibao[0].ID != "chaoliu" || baibao[0].Version != "1.11.2" {
+		t.Fatalf("baibao index dedupe = %+v, %v", baibao, err)
+	}
+}

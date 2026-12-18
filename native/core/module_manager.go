@@ -523,11 +523,15 @@ func (engine *nativeEngine) uploadModuleBytes(ctx context.Context, token string,
 	if !entry.usable() {
 		return nil, errors.New("模块信息不完整，无法写入索引")
 	}
-	if found >= 0 {
-		index.Modules[found] = entry
-	} else {
-		index.Modules = append(index.Modules, entry)
+	// 单仓库模式下同一模块的文件目录固定为 modules/{id}，旧版本条目指向的文件已被覆盖，
+	// 旧校验值会永久失效。因此上传（含同版本修改）时要移除同 id 的所有旧条目，只保留新条目。
+	kept := make([]moduleIndexEntry, 0, len(index.Modules)+1)
+	for _, item := range index.Modules {
+		if item.ID != manifest.ID {
+			kept = append(kept, item)
+		}
 	}
+	index.Modules = append(kept, entry)
 	indexRaw, err := json.MarshalIndent(index, "", "  ")
 	if err != nil {
 		return nil, errors.New("生成索引文件失败")

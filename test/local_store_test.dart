@@ -969,6 +969,53 @@ void main() {
       expect(store.baibaoFullUnlocked, isTrue);
     });
 
+    test('Token 登录态解锁含限制级，退出后回落到上锁状态', () async {
+      final store = await openStore();
+      expect(store.baibaoUnlocked, isFalse);
+      expect(store.baibaoFullUnlocked, isFalse);
+
+      await store.setBaibaoTokenUnlocked(true);
+      expect(store.baibaoUnlocked, isTrue);
+      expect(store.baibaoFullUnlocked, isTrue);
+
+      await store.setBaibaoTokenUnlocked(false);
+      expect(store.baibaoUnlocked, isFalse);
+      expect(store.baibaoFullUnlocked, isFalse);
+    });
+
+    test('Token 登录态退出后回落原本的普通/含限制/超级密码档位', () async {
+      // 原本是普通码：退出 Token 后恢复普通（不含限制级）。
+      final plainFiles = temporaryFiles();
+      var plain = await openStore(const {}, null, plainFiles);
+      await plain.setBaibaoUnlocked();
+      await plain.setBaibaoTokenUnlocked(true);
+      expect(plain.baibaoFullUnlocked, isTrue);
+      await plain.setBaibaoTokenUnlocked(false);
+      plain = await openStore(const {}, null, plainFiles);
+      expect(plain.baibaoUnlocked, isTrue);
+      expect(plain.baibaoFullUnlocked, isFalse);
+
+      // 原本是含限制码：退出 Token 后仍含限制级。
+      final fullFiles = temporaryFiles();
+      var full = await openStore(const {}, null, fullFiles);
+      await full.setBaibaoFullUnlocked();
+      await full.setBaibaoTokenUnlocked(true);
+      await full.setBaibaoTokenUnlocked(false);
+      full = await openStore(const {}, null, fullFiles);
+      expect(full.baibaoUnlocked, isTrue);
+      expect(full.baibaoFullUnlocked, isTrue);
+
+      // 原本是超级密码永久解锁：退出 Token 后仍永久含限制级。
+      final foreverFiles = temporaryFiles();
+      var forever = await openStore(const {}, null, foreverFiles);
+      await forever.setBaibaoUnlockedForever();
+      await forever.setBaibaoTokenUnlocked(true);
+      await forever.setBaibaoTokenUnlocked(false);
+      forever = await openStore(const {}, null, foreverFiles);
+      expect(forever.baibaoUnlocked, isTrue);
+      expect(forever.baibaoFullUnlocked, isTrue);
+    });
+
     test('旧版永久 true 标记迁移为从现在起 30 天', () async {
       final files = temporaryFiles();
       final seed = await openStore(const {}, null, files);

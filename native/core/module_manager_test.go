@@ -263,7 +263,7 @@ func TestManageUploadAndRemove(t *testing.T) {
 			t.Error("manifest sha256 not set")
 		}
 
-		// 同 id 再上传更高版本：覆盖目录文件，索引追加一条，仍不建仓库。
+		// 同 id 再上传更高版本：覆盖目录文件，索引里旧版本条目被替换，只保留新版本一条。
 		zip2 := testModuleZip(t, "demo", "1.3")
 		file2 := writeTempModule(t, zip2)
 		result2, err := engine.manageUploadModule(ctx, "tok", file2)
@@ -276,17 +276,17 @@ func TestManageUploadAndRemove(t *testing.T) {
 		if m.created != 0 {
 			t.Errorf("no repo should be created, got %d", m.created)
 		}
-		if len(m.modules) != 2 {
-			t.Errorf("expected 2 index entries, got %d", len(m.modules))
+		if len(m.modules) != 1 || m.modules[0].Version != "1.3" {
+			t.Errorf("expected 1 latest index entry, got %+v", m.modules)
 		}
 
-		// 下架：移除所有 demo 版本。
+		// 下架：移除该模块条目。
 		removed, err := engine.manageRemoveModule(ctx, "tok", "demo")
 		if err != nil {
 			t.Fatalf("remove failed: %v", err)
 		}
-		if removed["removed"] != 2 {
-			t.Errorf("expected 2 removed, got %v", removed["removed"])
+		if removed["removed"] != 1 {
+			t.Errorf("expected 1 removed, got %v", removed["removed"])
 		}
 		if len(m.modules) != 0 {
 			t.Errorf("expected empty index, got %d", len(m.modules))

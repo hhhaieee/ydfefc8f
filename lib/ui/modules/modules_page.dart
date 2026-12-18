@@ -163,7 +163,9 @@ class _ModulesPageState extends State<ModulesPage>
     if (!mounted || _baibaoUnlocked) return;
     // 启动恢复已完成且有效：直接放行，无需重复网络验证。
     if (_baibaoManagerSignedIn) {
-      await _store.setBaibaoUnlockedForever();
+      if (!_store.baibaoTokenUnlocked) {
+        await _store.setBaibaoTokenUnlocked(true);
+      }
       if (mounted) setState(() => _baibaoUnlocked = true);
       if (_baibaoIndex == null) unawaited(_loadBaibaoIndex());
       return;
@@ -173,7 +175,7 @@ class _ModulesPageState extends State<ModulesPage>
     if (token.isNotEmpty) {
       try {
         await _repository.manageVerifyToken(token);
-        await _store.setBaibaoUnlockedForever();
+        await _store.setBaibaoTokenUnlocked(true);
         if (!mounted) return;
         setState(() {
           _baibaoManagerSignedIn = true;
@@ -201,6 +203,7 @@ class _ModulesPageState extends State<ModulesPage>
     }
     var permanentUnlock = false;
     var fullUnlock = false;
+    var tokenUnlock = false;
     final ok = await showPasswordDialog(
       context,
       title: '百宝袋',
@@ -242,21 +245,24 @@ class _ModulesPageState extends State<ModulesPage>
           throw StateError('Token 验证失败：$failure');
         }
         await saveBaibaoToken(value);
+        await _store.setBaibaoTokenUnlocked(true);
         await guard.reset();
         _baibaoManagerSignedIn = true;
-        permanentUnlock = true;
-        fullUnlock = true;
+        tokenUnlock = true;
       },
     );
     if (!mounted) return;
-    // 验证通过即解锁并持久化：普通码 30 天；含限制码 30 天；超级密码/Token 永久。
+    // 验证通过即解锁并持久化：普通码 30 天；含限制码 30 天；超级密码永久；
+    // Token 仅置登录态（不写基础档位），退出登录后回落原档位。
     if (ok) {
       if (permanentUnlock) {
         await _store.setBaibaoUnlockedForever();
-      } else if (fullUnlock) {
-        await _store.setBaibaoFullUnlocked();
-      } else {
-        await _store.setBaibaoUnlocked();
+      } else if (!tokenUnlock) {
+        if (fullUnlock) {
+          await _store.setBaibaoFullUnlocked();
+        } else {
+          await _store.setBaibaoUnlocked();
+        }
       }
       if (mounted) setState(() => _baibaoUnlocked = true);
       if (_baibaoIndex == null) unawaited(_loadBaibaoIndex());
@@ -265,21 +271,50 @@ class _ModulesPageState extends State<ModulesPage>
 
   /// 启动时静默恢复管理登录态：本机有 Token 且仍有效则管理入口可见；
   /// 已失效的 Token 会被清除，入口保持隐藏。
+  /// 退出登录/Token 失效后，百宝袋回到进入 Token 之前的档位（普通/含限制/上锁）。
   Future<void> _restoreManagerSignIn() async {
+    // 旧版把 Token 登录写成了永久解锁（baibaoUnlockedForever），升级后首次启动
+    // 迁移一次：有 Token 说明该永久标记来自 Token，转为独立的 Token 登录态，
+    // 这样退出登录时能回落到原基础档位；纯超级密码用户（无 Token）保持永久。
+    if (!_store.baibaoUnlockModelV2) {
+      final legacyToken = await loadBaibaoToken();
+      if (legacyToken.isNotEmpty) {
+        if (_store.baibaoUnlockedForever) {
+          await _store.clearBaibaoUnlockedForever();
+        }
+        await _store.setBaibaoTokenUnlocked(true);
+      }
+      await _store.markBaibaoUnlockModelV2();
+    }
     final token = await loadBaibaoToken();
     if (token.isEmpty) {
-      if (_baibaoManagerSignedIn && mounted) {
-        setState(() => _baibaoManagerSignedIn = false);
+      if (_store.baibaoTokenUnlocked) {
+        await _store.setBaibaoTokenUnlocked(false);
       }
+      if (!mounted) return;
+      final unlocked = _store.baibaoUnlocked;
+      setState(() {
+        _baibaoManagerSignedIn = false;
+        _baibaoUnlocked = unlocked;
+        if (!unlocked) {
+          _baibaoIndex = null;
+          _baibaoIndexError = null;
+        }
+      });
+      if (unlocked && _baibaoIndex == null) unawaited(_loadBaibaoIndex());
       return;
     }
     try {
       await _repository.manageVerifyToken(token);
-      // 有效 Token 解锁永久有效，不受普通码 30 天限制。
-      await _store.setBaibaoUnlockedForever();
-      if (!_baibaoManagerSignedIn && mounted) {
-        setState(() => _baibaoManagerSignedIn = true);
+      // 有效 Token：进入 Token 登录态（解锁含限制级，不改基础档位）。
+      if (!_store.baibaoTokenUnlocked) {
+        await _store.setBaibaoTokenUnlocked(true);
       }
+      if (!mounted) return;
+      setState(() {
+        _baibaoManagerSignedIn = true;
+        _baibaoUnlocked = true;
+      });
       if (_baibaoIndex == null) unawaited(_loadBaibaoIndex());
     } catch (failure) {
       final message = '$failure';
@@ -288,8 +323,18 @@ class _ModulesPageState extends State<ModulesPage>
           message.contains('无效') ||
           message.contains('权限不足')) {
         await clearBaibaoToken();
-      }
-      if (_baibaoManagerSignedIn && mounted) {
+        await _store.setBaibaoTokenUnlocked(false);
+        if (!mounted) return;
+        final unlocked = _store.baibaoUnlocked;
+        setState(() {
+          _baibaoManagerSignedIn = false;
+          _baibaoUnlocked = unlocked;
+          if (!unlocked) {
+            _baibaoIndex = null;
+            _baibaoIndexError = null;
+          }
+        });
+      } else if (_baibaoManagerSignedIn && mounted) {
         setState(() => _baibaoManagerSignedIn = false);
       }
     }
@@ -784,28 +829,7 @@ class _ModulesPageState extends State<ModulesPage>
           .toList();
     }
     final enabled = _canInstall;
-    // 更新比对以「百宝袋」为权威来源：用户的模块都从百宝袋安装，
-    // 旧的在线仓库索引里同名模块版本陈旧（如 chaoliu 仍是 1.0.9），
-    // 先载入旧索引兜底，再用百宝袋记录覆盖同 id，避免误报过期更新。
-    final latest = <String, ModuleIndexEntry>{};
-    for (final entry in _index?.entries ?? const <ModuleIndexEntry>[]) {
-      final current = latest[entry.id];
-      if (current == null ||
-          isNewerModuleVersion(entry.version, current.version)) {
-        latest[entry.id] = entry;
-      }
-    }
-    for (final entry in (_baibaoUnlocked
-        ? _baibaoIndex?.entries
-        : null) ?? const <ModuleIndexEntry>[]) {
-      final current = latest[entry.id];
-      if (current == null ||
-          isNewerModuleVersion(entry.version, current.version) ||
-          // 同版本时百宝袋优先（它是用户实际安装来源，下载路径也不同）。
-          (entry.version == current.version && !current.bundled)) {
-        latest[entry.id] = entry;
-      }
-    }
+    final latest = _latestIndexEntries();
     final inBatch = _batchMode && !AppScope.of(context).television;
     Widget card(SourceModule module, {bool dragHandle = false}) =>
         _InstalledCard(
@@ -1022,6 +1046,115 @@ class _ModulesPageState extends State<ModulesPage>
     ),
   );
 
+  /// 合并各索引得到每个模块的最新条目：更新比对以「百宝袋」为权威来源，
+  /// 旧在线索引里同名模块版本陈旧（如 chaoliu 仍是 1.0.9），
+  /// 先载入旧索引兜底，再用百宝袋记录覆盖同 id，避免误报过期更新。
+  Map<String, ModuleIndexEntry> _latestIndexEntries() {
+    final latest = <String, ModuleIndexEntry>{};
+    for (final entry in _index?.entries ?? const <ModuleIndexEntry>[]) {
+      final current = latest[entry.id];
+      if (current == null ||
+          isNewerModuleVersion(entry.version, current.version)) {
+        latest[entry.id] = entry;
+      }
+    }
+    for (final entry in (_baibaoUnlocked
+        ? _baibaoIndex?.entries
+        : null) ?? const <ModuleIndexEntry>[]) {
+      final current = latest[entry.id];
+      if (current == null ||
+          isNewerModuleVersion(entry.version, current.version) ||
+          // 同版本时百宝袋优先（它是用户实际安装来源，下载路径也不同）。
+          (entry.version == current.version && !current.bundled)) {
+        latest[entry.id] = entry;
+      }
+    }
+    return latest;
+  }
+
+  /// 已安装模块中所有可更新的条目（与卡片上的「更新」按钮判定一致）。
+  List<ModuleIndexEntry> _updatableEntries(
+    List<SourceModule> modules,
+    Map<String, ModuleIndexEntry> latest,
+  ) {
+    final result = <ModuleIndexEntry>[];
+    for (final module in modules) {
+      final update = _updateFor(module, latest[module.id]);
+      if (update != null) result.add(update);
+    }
+    return result;
+  }
+
+  /// 点击统计栏「更新」：确认后逐个下载并更新所有可更新的已安装模块。
+  Future<void> _updateAll() async {
+    if (!_canInstall) return;
+    final modules = _modules ?? const <SourceModule>[];
+    final updates = _updatableEntries(modules, _latestIndexEntries());
+    if (updates.isEmpty) return;
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('更新 ${updates.length} 个模块？'),
+        content: const Text('将逐个下载并安装最新版本，已安装模块的数据和设置会保留。'),
+        actions: [
+          FocusRing(
+            radius: 20,
+            child: TextButton(
+              autofocus: true,
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('取消'),
+            ),
+          ),
+          FocusRing(
+            radius: 20,
+            child: FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('全部更新'),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (accepted != true || !mounted) return;
+    // 百宝袋条目必须标记 baibao 才能从百宝袋仓库下载，其余走旧在线索引。
+    final baibaoIds = {
+      for (final entry
+          in (_baibaoUnlocked ? _baibaoIndex?.entries : null) ??
+              const <ModuleIndexEntry>[])
+        entry.id,
+    };
+    await _run(() async {
+      final repository = _repository;
+      final failures = <String>[];
+      final notices = <String>[];
+      var updated = 0;
+      for (final entry in updates) {
+        try {
+          final warning = await applyModuleInstall(
+            repository,
+            _store,
+            await repository.prepareModule(
+              indexed: entry.id,
+              bundled: entry.bundled,
+              baibao: baibaoIds.contains(entry.id),
+            ),
+          );
+          updated++;
+          if (warning != null) notices.add(warning);
+        } catch (failure) {
+          failures.add('${entry.name}：$failure');
+        }
+      }
+      if (mounted) {
+        _show([
+          '已更新 $updated 个模块',
+          if (failures.isNotEmpty) '${failures.length} 个失败：${failures.join('；')}',
+          ...notices,
+        ].join('，'));
+      }
+    });
+  }
+
   /// 顶部标签栏右侧的实时统计：仅统计「已安装」分类。
   /// 数据是 [_modules] 与 [_store] 的派生值，开关/卸载后页面 rebuild 即自动刷新。
   Widget _installedStats() {
@@ -1030,7 +1163,10 @@ class _ModulesPageState extends State<ModulesPage>
     for (final module in modules) {
       if (_store.sourceEnabled(module.id)) started++;
     }
+    final updates = _updatableEntries(modules, _latestIndexEntries()).length;
     return _StatsPanel(
+      updates: updates,
+      onUpdateAll: _canInstall && updates > 0 ? _updateAll : null,
       total: modules.length,
       started: started,
       stopped: modules.length - started,
@@ -1041,12 +1177,17 @@ class _ModulesPageState extends State<ModulesPage>
     );
   }
 
+  /// 百宝袋 tab 处于锁定态时隐藏顶部搜索栏（锁定页完整覆盖内容区），
+  /// 已安装 / 普通 / 限制 / 手动 tab 的搜索栏不受影响。
+  bool get _baibaoSearchHidden =>
+      _tabs.index == _tabIndexBaibao && !_baibaoUnlocked;
+
   Widget _body() => Stack(
     children: [
       Column(
         children: [
           if (_busy) const LinearProgressIndicator(),
-          _searchField(),
+          if (!_baibaoSearchHidden) _searchField(),
           Expanded(
             child: TabBarView(
               controller: _tabs,
@@ -1174,18 +1315,22 @@ class _ModulesPageState extends State<ModulesPage>
         description.toLowerCase().contains(query);
   }
 
-  /// 百宝袋搜索栏隐藏升级入口（仅已解锁用户、仅百宝袋 tab、点搜索提交生效）：
-  /// - 含限制级密码：升级为含限制级 30 天；
-  /// - 超级密码：升级为含限制级、永久；
-  /// - GitHub Token：校验仓库写权限后升级为管理员（永久解锁 + 管理入口）。
+  /// 百宝袋搜索栏隐藏升级入口（仅百宝袋 tab、点搜索提交生效）：
+  /// - 含限制级密码（仅已解锁用户）：升级为含限制级 30 天；
+  /// - 超级密码（仅已解锁用户）：升级为含限制级、永久；
+  /// - GitHub Token（不限档位，上锁时也可直接登入）：校验仓库写权限后进入
+  ///   Token 登录态（解锁含限制级 + 管理入口，不写基础档位）。
   /// 输入框提示只写「输入限制级密码升级」，不暴露超级密码与 Token 入口。
   Future<void> _tryUpgradeBaibao(String input) async {
     if (_tabs.index != _tabIndexBaibao || _baibaoUpgradePending) return;
-    if (!_store.baibaoUnlocked) return;
     final value = input.trim();
     if (value.isEmpty) return;
     final isToken = _looksLikeGithubToken(value);
-    if (!isToken && !matchesBaibaoFullPassword(value)) return;
+    // 限制级码/超级密码仅已解锁用户可升级；Token 在上锁状态也可直接登入。
+    if (!isToken) {
+      if (!_store.baibaoUnlocked) return;
+      if (!matchesBaibaoFullPassword(value)) return;
+    }
     _baibaoUpgradePending = true;
     try {
       if (isToken) {
@@ -1196,7 +1341,7 @@ class _ModulesPageState extends State<ModulesPage>
           return;
         }
         await saveBaibaoToken(value);
-        await _store.setBaibaoUnlockedForever();
+        await _store.setBaibaoTokenUnlocked(true);
         if (!mounted) return;
         _searchController.clear();
         setState(() {
@@ -1368,7 +1513,7 @@ class _ModulesPageState extends State<ModulesPage>
         ),
       ),
       if (_busy) const LinearProgressIndicator(),
-      _searchField(),
+      if (!_baibaoSearchHidden) _searchField(),
       Expanded(
         child: KeyedSubtree(key: ValueKey(_tabs.index), child: _content()),
       ),
@@ -2522,6 +2667,8 @@ class _Note extends StatelessWidget {
 /// 已安装模块的实时统计面板：总数 / 已启动 / 未启动，附带批量入口开关。
 class _StatsPanel extends StatelessWidget {
   const _StatsPanel({
+    required this.updates,
+    required this.onUpdateAll,
     required this.total,
     required this.started,
     required this.stopped,
@@ -2530,6 +2677,9 @@ class _StatsPanel extends StatelessWidget {
     required this.canBatch,
     required this.onBatch,
   });
+  final int updates;
+  // 可更新模块数为 0 / 无权限 / 忙碌时为 null，点击不生效。
+  final VoidCallback? onUpdateAll;
   final int total;
   final int started;
   final int stopped;
@@ -2573,6 +2723,34 @@ class _StatsPanel extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
+            // 更新入口：显示当前可更新模块数，点击更新全部可更新模块。
+            Tooltip(
+              message: updates == 0
+                  ? '暂无可更新模块'
+                  : !admin
+                  ? '需要管理员权限'
+                  : onUpdateAll == null
+                  ? '当前不可操作'
+                  : '更新全部模块',
+              child: InkWell(
+                onTap: onUpdateAll,
+                borderRadius: BorderRadius.circular(8),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 2,
+                    vertical: 1,
+                  ),
+                  child: cell(
+                    updates,
+                    '更新',
+                    onUpdateAll != null
+                        ? colors.primary
+                        : colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ),
+            _divider(colors),
             cell(total, '已安装', colors.primary),
             _divider(colors),
             cell(started, '已启动', colors.tertiary),

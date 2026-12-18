@@ -471,8 +471,9 @@ class LocalStore extends ChangeNotifier {
 
   Future<void> setTributeUnlocked() => _setting('tributeUnlocked', true);
 
-  /// 百宝袋普通视图解锁有效期：普通百宝袋码解锁 30 天后需重新输入；
-  /// 超级密码与 Token 解锁永久有效（存在 baibaoUnlockedForever）。
+  /// 百宝袋普通视图解锁有效期：普通百宝袋码/含限制码解锁 30 天后需重新输入；
+  /// 超级密码永久有效（baibaoUnlockedForever）；Token 登录态（baibaoTokenUnlocked）
+  /// 随登录态存续，退出登录/Token 失效后回落到原本的基础档位。
   static const baibaoUnlockDuration = Duration(days: 30);
 
   bool _withinBaibaoWindow(Object? at) {
@@ -482,16 +483,18 @@ class LocalStore extends ChangeNotifier {
         elapsed <= baibaoUnlockDuration.inMilliseconds;
   }
 
-  /// 百宝袋普通视图是否已解锁（普通码/含限制码 30 天，超级码/Token 永久）。
+  /// 百宝袋普通视图是否已解锁（普通码/含限制码 30 天，超级码永久，Token 登录态有效）。
   bool get baibaoUnlocked {
     if (_flag('baibaoUnlockedForever', false)) return true;
+    if (_flag('baibaoTokenUnlocked', false)) return true;
     if (_withinBaibaoWindow(_settings['baibaoFullUnlockedAt'])) return true;
     return _withinBaibaoWindow(_settings['baibaoUnlockedAt']);
   }
 
-  /// 百宝袋是否解锁「含限制级模块」视图（含限制码 30 天，超级码/Token 永久）。
+  /// 百宝袋是否解锁「含限制级模块」视图（含限制码 30 天，超级码永久，Token 登录态有效）。
   bool get baibaoFullUnlocked {
     if (_flag('baibaoUnlockedForever', false)) return true;
+    if (_flag('baibaoTokenUnlocked', false)) return true;
     return _withinBaibaoWindow(_settings['baibaoFullUnlockedAt']);
   }
 
@@ -507,9 +510,29 @@ class LocalStore extends ChangeNotifier {
     DateTime.now().millisecondsSinceEpoch,
   );
 
-  /// 超级密码或有效 Token 验证通过：永久解锁（含限制级）。
+  /// 是否处于超级密码永久解锁（不含 Token 登录态）。
+  bool get baibaoUnlockedForever => _flag('baibaoUnlockedForever', false);
+
+  /// 超级密码验证通过：永久解锁（含限制级），退出 Token 登录后仍保留。
   Future<void> setBaibaoUnlockedForever() =>
       _setting('baibaoUnlockedForever', true);
+
+  /// 清除超级密码的永久解锁标记（用于旧数据迁移，不改动 30 天时间戳）。
+  Future<void> clearBaibaoUnlockedForever() =>
+      _setting('baibaoUnlockedForever', false);
+
+  /// GitHub Token 登录态：验证通过的 Token 解锁含限制级，但不写基础档位；
+  /// 退出登录或 Token 失效后清除，页面回落到进入 Token 前的普通/含限制/上锁状态。
+  bool get baibaoTokenUnlocked => _flag('baibaoTokenUnlocked', false);
+
+  Future<void> setBaibaoTokenUnlocked(bool value) =>
+      _setting('baibaoTokenUnlocked', value);
+
+  /// 百宝袋解锁模型版本：2 表示 Token 登录态与基础档位分离。
+  bool get baibaoUnlockModelV2 => _settings['baibaoUnlockModel'] == 2;
+
+  Future<void> markBaibaoUnlockModelV2() =>
+      _setting('baibaoUnlockModel', 2);
 
   bool get adultLockEnabled => _flag('adultLockEnabled', false);
 

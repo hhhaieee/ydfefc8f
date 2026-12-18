@@ -91,6 +91,24 @@ func (entry moduleIndexEntry) usable() bool {
 	return moduleIndexTag.MatchString(entry.Tag)
 }
 
+// dedupeModuleEntries 按 id 去重：同一模块若因历史原因在索引里残留多条（不同版本），
+// 只保留版本较新的一条，避免下载时命中旧条目里已失效的校验值。
+func dedupeModuleEntries(entries []moduleIndexEntry) []moduleIndexEntry {
+	positions := make(map[string]int, len(entries))
+	result := make([]moduleIndexEntry, 0, len(entries))
+	for _, entry := range entries {
+		if position, ok := positions[entry.ID]; ok {
+			if newerModuleVersion(entry.Version, result[position].Version) {
+				result[position] = entry
+			}
+			continue
+		}
+		positions[entry.ID] = len(result)
+		result = append(result, entry)
+	}
+	return result
+}
+
 func parseModuleIndex(raw []byte) ([]moduleIndexEntry, error) {
 	var index struct {
 		Format  int                `json:"format"`
@@ -108,7 +126,7 @@ func parseModuleIndex(raw []byte) ([]moduleIndexEntry, error) {
 			entries = append(entries, entry)
 		}
 	}
-	return entries, nil
+	return dedupeModuleEntries(entries), nil
 }
 
 func (engine *nativeEngine) moduleIndex(ctx context.Context) ([]moduleIndexEntry, int, error) {
@@ -242,7 +260,7 @@ func parseBaibaoIndex(raw []byte) ([]moduleIndexEntry, moduleVisibility, error) 
 			entries = append(entries, entry)
 		}
 	}
-	return entries, doc.Visibility.normalize(), nil
+	return dedupeModuleEntries(entries), doc.Visibility.normalize(), nil
 }
 
 func (engine *nativeEngine) baibaoIndex(ctx context.Context) ([]moduleIndexEntry, moduleVisibility, int, error) {
