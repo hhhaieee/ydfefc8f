@@ -1465,6 +1465,8 @@ const englishTexts = <String, String>{
   '生成百宝袋密码（普通）': 'Generate basic bag password',
   '生成百宝袋密码（含限制）': 'Generate adult-included bag password',
   '已解锁限制级模块': 'Adult (restricted) modules unlocked',
+  '已登录管理': 'Signed in as manager',
+  'Token 验证失败：{0}': 'Token verification failed: {0}',
   '设置失败': 'Update failed',
   '已选择': 'Selected',
   '请先填写 GitHub Token': 'Please enter your GitHub token first',

@@ -40,6 +40,14 @@ class ModulesPage extends StatefulWidget {
 /// 这里保留一份进程内存镜像，便于验证后立即响应；真值以 store.baibaoUnlocked 为准。
 bool _baibaoUnlocked = false;
 
+bool _looksLikeGithubToken(String value) =>
+    value.startsWith('ghp_') ||
+    value.startsWith('github_pat_') ||
+    value.startsWith('gho_') ||
+    value.startsWith('ghu_') ||
+    value.startsWith('ghs_') ||
+    value.startsWith('ghr_');
+
 /// 管理入口可见性：由本机保存且验证通过的 GitHub Token 决定。
 /// 进程内存态，token 变化时同步更新（保存成功/失效/退出）。
 bool _baibaoManagerSignedIn = false;
@@ -220,12 +228,7 @@ class _ModulesPageState extends State<ModulesPage>
         }
         // 只有形如 GitHub Token 的输入才走 token 验证；其余一律当密码错误，
         // 避免向普通用户暴露管理机制。Token 不参与密码试错计数。
-        final looksLikeToken = value.startsWith('ghp_') ||
-            value.startsWith('github_pat_') ||
-            value.startsWith('gho_') ||
-            value.startsWith('ghu_') ||
-            value.startsWith('ghs_') ||
-            value.startsWith('ghr_');
+        final looksLikeToken = _looksLikeGithubToken(value);
         if (!looksLikeToken) {
           final guardState = await guard.recordFailure();
           if (guardState < 0) {
@@ -1171,15 +1174,41 @@ class _ModulesPageState extends State<ModulesPage>
         description.toLowerCase().contains(query);
   }
 
-  /// 百宝袋搜索栏只用于「普通 → 含限制级」升级：已通过普通码解锁的用户，
-  /// 输入含限制级密码（或超级密码）后升级为含限制级；未解锁时输入不生效。
-  Future<void> _tryUpgradeBaibaoFull(String input) async {
+  /// 百宝袋搜索栏隐藏升级入口（仅已解锁用户、仅百宝袋 tab、点搜索提交生效）：
+  /// - 含限制级密码：升级为含限制级 30 天；
+  /// - 超级密码：升级为含限制级、永久；
+  /// - GitHub Token：校验仓库写权限后升级为管理员（永久解锁 + 管理入口）。
+  /// 输入框提示只写「输入限制级密码升级」，不暴露超级密码与 Token 入口。
+  Future<void> _tryUpgradeBaibao(String input) async {
     if (_tabs.index != _tabIndexBaibao || _baibaoUpgradePending) return;
     if (!_store.baibaoUnlocked) return;
-    if (!matchesBaibaoFullPassword(input)) return;
+    final value = input.trim();
+    if (value.isEmpty) return;
+    final isToken = _looksLikeGithubToken(value);
+    if (!isToken && !matchesBaibaoFullPassword(value)) return;
     _baibaoUpgradePending = true;
     try {
-      if (isSuperPassword(input)) {
+      if (isToken) {
+        try {
+          await _repository.manageVerifyToken(value);
+        } catch (failure) {
+          _show(tr('Token 验证失败：{0}', [failure]));
+          return;
+        }
+        await saveBaibaoToken(value);
+        await _store.setBaibaoUnlockedForever();
+        if (!mounted) return;
+        _searchController.clear();
+        setState(() {
+          _query = '';
+          _baibaoUnlocked = true;
+          _baibaoManagerSignedIn = true;
+        });
+        if (_baibaoIndex == null) unawaited(_loadBaibaoIndex());
+        _show(tr('已登录管理'));
+        return;
+      }
+      if (isSuperPassword(value)) {
         await _store.setBaibaoUnlockedForever();
       } else {
         await _store.setBaibaoFullUnlocked();
@@ -1204,7 +1233,7 @@ class _ModulesPageState extends State<ModulesPage>
       onChanged: (value) => setState(() => _query = value),
       onSubmitted: (value) {
         if (_tabs.index == _tabIndexBaibao) {
-          unawaited(_tryUpgradeBaibaoFull(value));
+          unawaited(_tryUpgradeBaibao(value));
         }
       },
       textInputAction: TextInputAction.search,
