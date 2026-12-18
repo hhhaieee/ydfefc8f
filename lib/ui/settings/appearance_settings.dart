@@ -67,7 +67,12 @@ class AppearanceSettings extends StatelessWidget {
             ValueTile<String>(
               title: tr('启动时打开的页面'),
               subtitle: tr('下次打开应用时默认进入的页面'),
-              options: startupPages,
+              // 推荐入口关闭时不显示「推荐」选项，重新开启后才出现。
+              options: {
+                for (final entry in startupPages.entries)
+                  if (store.showRecommendTab || entry.key != 'recommend')
+                    entry.key: entry.value,
+              },
               value: store.startupTab,
               onChanged: (value) =>
                   saveSetting(context, () => store.setStartupTab(value)),

@@ -736,7 +736,11 @@ class LocalStore extends ChangeNotifier {
   bool get televisionKeyboard => _flag('televisionKeyboard', false);
   String get startupTab {
     final value = _settings['startupTab'];
-    return _startupTabs.contains(value) ? value as String : 'explore';
+    if (!_startupTabs.contains(value)) return 'explore';
+    // 推荐入口已关闭时「推荐」不是可达页面（底部胶囊不显示该标签），
+    // 统一兜底为首页，避免出现选了推荐却只能进首页的无效状态。
+    if (value == 'recommend' && !showRecommendTab) return 'explore';
+    return value as String;
   }
 
   /// 推荐沉浸刷剧首屏预热模式：off（默认）/auto（代理开才预热）/on（总是预热）。
@@ -1193,8 +1197,20 @@ class LocalStore extends ChangeNotifier {
           ? _setting('feedPreheatDepth', value)
           : Future.value();
   Future<void> setHistoryTab(bool value) => _setting('historyTab', value);
-  Future<void> setShowRecommendTab(bool value) =>
-      _setting('showRecommendTab', value);
+  Future<void> setShowRecommendTab(bool value) {
+    // 关闭推荐入口时，如果启动页当前设为「推荐」，同步改回首页并一次写入，
+    // 避免留下指向已隐藏标签的启动页配置。
+    if (!value && _settings['startupTab'] == 'recommend') {
+      return _queue(
+        () => _saveSettings({
+          ..._settings,
+          'showRecommendTab': false,
+          'startupTab': 'explore',
+        }),
+      );
+    }
+    return _setting('showRecommendTab', value);
+  }
   Future<void> setRecommendSource(String value) =>
       _setting('recommendSource', value);
   Future<void> setAggregateSearch(bool value) =>

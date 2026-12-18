@@ -1032,4 +1032,55 @@ void main() {
       expect(migrated['baibaoFullUnlockedAt'], isA<int>());
     });
   });
+
+  group('启动页与推荐入口', () {
+    Map<String, dynamic> settingsOf(LocalStore store) =>
+        jsonDecode(_file(store, 'settings.json').readAsStringSync())
+            as Map<String, dynamic>;
+
+    void writeSettings(LocalStore store, Map<String, dynamic> data) =>
+        _file(store, 'settings.json').writeAsStringSync(jsonEncode(data));
+
+    test('关闭推荐入口时，启动页为推荐则同步回首页并写入存储', () async {
+      final store = await _open();
+      await store.setStartupTab('recommend');
+      expect(store.startupTab, 'recommend');
+
+      await store.setShowRecommendTab(false);
+      expect(store.showRecommendTab, isFalse);
+      expect(store.startupTab, 'explore');
+      expect(settingsOf(store)['startupTab'], 'explore');
+      expect(settingsOf(store)['showRecommendTab'], isFalse);
+    });
+
+    test('关闭推荐入口时，非推荐启动页保持不变', () async {
+      final store = await _open();
+      await store.setStartupTab('find');
+      await store.setShowRecommendTab(false);
+      expect(store.startupTab, 'find');
+    });
+
+    test('历史数据中推荐入口已关但启动页仍是推荐时回退首页', () async {
+      final files = temporaryFiles();
+      final seed = await openStore(const {}, null, files);
+      final data = settingsOf(seed);
+      data['showRecommendTab'] = false;
+      data['startupTab'] = 'recommend';
+      writeSettings(seed, data);
+
+      final store = await openStore(const {}, null, files);
+      expect(store.showRecommendTab, isFalse);
+      expect(store.startupTab, 'explore');
+    });
+
+    test('重新开启推荐入口后启动页保持首页，手动选择推荐后生效', () async {
+      final store = await _open();
+      await store.setStartupTab('recommend');
+      await store.setShowRecommendTab(false);
+      await store.setShowRecommendTab(true);
+      expect(store.startupTab, 'explore');
+      await store.setStartupTab('recommend');
+      expect(store.startupTab, 'recommend');
+    });
+  });
 }

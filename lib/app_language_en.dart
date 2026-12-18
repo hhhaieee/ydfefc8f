@@ -1079,7 +1079,8 @@ const englishTexts = <String, String>{
   '兼容渲染模式': 'Compatible rendering',
   '改用 Skia 渲染（关闭 Impeller），用于换了解码方式仍没有画面的设备':
       'Uses Skia rendering (Impeller off) for devices that still show no picture after changing decoders',
-  '支持 HTTP、HTTPS、SOCKS5': 'Supports HTTP, HTTPS and SOCKS5',
+  '格式：协议://地址:端口，例 http://127.0.0.1:7890、socks5://127.0.0.1:1080（支持 HTTP/HTTPS/SOCKS5）':
+      'Format: scheme://host:port, e.g. http://127.0.0.1:7890 or socks5://127.0.0.1:1080 (supports HTTP/HTTPS/SOCKS5)',
   '退出登录': 'Sign out',
   '登录': 'Sign in',
   '请输入{0}': 'Enter {0}',

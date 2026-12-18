@@ -417,7 +417,7 @@ class _ProxyDialogState extends State<ProxyDialog> {
                 },
                 decoration: InputDecoration(
                   hintText: 'http://127.0.0.1:7890',
-                  helperText: tr('支持 HTTP、HTTPS、SOCKS5'),
+                  helperText: tr('格式：协议://地址:端口，例 http://127.0.0.1:7890、socks5://127.0.0.1:1080（支持 HTTP/HTTPS/SOCKS5）'),
                   errorText: _error,
                 ),
               ),
