@@ -35,8 +35,8 @@ class ModulesPage extends StatefulWidget {
   State<ModulesPage> createState() => _ModulesPageState();
 }
 
-/// 百宝袋普通视图解锁状态：持久化到本机（输入一次百宝袋码/超级密码后永久保存，
-/// 无需重复输入）。管理入口另由有效 GitHub Token 决定，与此无关。
+/// 百宝袋普通视图解锁状态：持久化到本机（百宝袋码 30 天内有效；超级密码与
+/// 有效 Token 永久有效）。管理入口另由有效 GitHub Token 决定，与此无关。
 /// 这里保留一份进程内存镜像，便于验证后立即响应；真值以 store.baibaoUnlocked 为准。
 bool _baibaoUnlocked = false;
 
@@ -103,11 +103,12 @@ class _ModulesPageState extends State<ModulesPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      // 恢复持久化的百宝袋普通解锁态（输过码即永久免输）。
+      // 恢复持久化的百宝袋普通解锁态（普通码 30 天，超级码/Token 永久）。
       _baibaoUnlocked = _store.baibaoUnlocked;
       _refresh();
       _loadIndex();
-      _loadBaibaoIndex();
+      // 未解锁/已过期不拉取百宝袋索引，也不再提示百宝袋新版更新。
+      if (_baibaoUnlocked) _loadBaibaoIndex();
       _restoreManagerSignIn();
     });
   }
@@ -133,8 +134,13 @@ class _ModulesPageState extends State<ModulesPage>
       _selected.clear();
       if (_tabs.index > _tabIndexAdult) _batchMode = false;
     }
-    // 百宝袋：本次运行内只判定一次。离开不再上锁，回来也不重复验证。
+    // 百宝袋：解锁态到期/失效时立刻作废缓存索引并重新走门禁。
     // 有有效 token 的管理员直接放行（不弹密码）；普通用户才走动态密码门。
+    if (_tabs.index == _tabIndexBaibao && !_store.baibaoUnlocked) {
+      _baibaoUnlocked = false;
+      _baibaoIndex = null;
+      _baibaoIndexError = null;
+    }
     if (_tabs.index == _tabIndexBaibao && !_baibaoUnlocked) {
       unawaited(_enterBaibao());
     }
@@ -149,7 +155,8 @@ class _ModulesPageState extends State<ModulesPage>
     // 启动恢复已完成且有效：直接放行，无需重复网络验证。
     if (_baibaoManagerSignedIn) {
       if (mounted) setState(() => _baibaoUnlocked = true);
-      unawaited(_store.setBaibaoUnlocked());
+      unawaited(_store.setBaibaoUnlockedForever());
+      if (_baibaoIndex == null) unawaited(_loadBaibaoIndex());
       return;
     }
     // 本机可能保存了 token 但恢复仍在进行，这里独立验证一次。
@@ -162,7 +169,8 @@ class _ModulesPageState extends State<ModulesPage>
           _baibaoManagerSignedIn = true;
           _baibaoUnlocked = true;
         });
-        unawaited(_store.setBaibaoUnlocked());
+        unawaited(_store.setBaibaoUnlockedForever());
+        if (_baibaoIndex == null) unawaited(_loadBaibaoIndex());
         return;
       } catch (_) {
         // 失效交由 _restoreManagerSignIn 清理；这里按无 token 处理，走密码门。
@@ -182,6 +190,7 @@ class _ModulesPageState extends State<ModulesPage>
       _show(tr('输错次数过多，请 {0} 秒后重试', [locked]));
       return;
     }
+    var permanentUnlock = false;
     final ok = await showPasswordDialog(
       context,
       title: '百宝袋',
@@ -195,6 +204,8 @@ class _ModulesPageState extends State<ModulesPage>
         }
         final value = input.trim();
         if (matchesBaibaoPassword(value)) {
+          // 超级密码解锁永久有效；普通百宝袋码仅 30 天。
+          permanentUnlock = isSuperPassword(value);
           await guard.reset();
           return;
         }
@@ -221,13 +232,19 @@ class _ModulesPageState extends State<ModulesPage>
         await saveBaibaoToken(value);
         await guard.reset();
         _baibaoManagerSignedIn = true;
+        permanentUnlock = true;
       },
     );
     if (!mounted) return;
-    // 验证通过即解锁并持久化：输过一次百宝袋码/超级密码后永久免输。
+    // 验证通过即解锁并持久化：普通码 30 天有效；超级密码/Token 永久有效。
     if (ok) {
-      await _store.setBaibaoUnlocked();
+      if (permanentUnlock) {
+        await _store.setBaibaoUnlockedForever();
+      } else {
+        await _store.setBaibaoUnlocked();
+      }
       if (mounted) setState(() => _baibaoUnlocked = true);
+      if (_baibaoIndex == null) unawaited(_loadBaibaoIndex());
     }
   }
 
@@ -243,9 +260,12 @@ class _ModulesPageState extends State<ModulesPage>
     }
     try {
       await _repository.manageVerifyToken(token);
+      // 有效 Token 解锁永久有效，不受普通码 30 天限制。
+      unawaited(_store.setBaibaoUnlockedForever());
       if (!_baibaoManagerSignedIn && mounted) {
         setState(() => _baibaoManagerSignedIn = true);
       }
+      if (_baibaoIndex == null) unawaited(_loadBaibaoIndex());
     } catch (failure) {
       final message = '$failure';
       if (message.contains('401') ||
@@ -285,6 +305,17 @@ class _ModulesPageState extends State<ModulesPage>
   }
 
   Future<void> _loadBaibaoIndex() async {
+    // 解锁态已到期/失效：不拉取索引，也清掉缓存，避免用于更新检测。
+    if (!_store.baibaoUnlocked) {
+      if (mounted) {
+        setState(() {
+          _baibaoUnlocked = false;
+          _baibaoIndex = null;
+          _baibaoIndexError = null;
+        });
+      }
+      return;
+    }
     setState(() {
       _baibaoIndex = null;
       _baibaoIndexError = null;
@@ -346,7 +377,8 @@ class _ModulesPageState extends State<ModulesPage>
         bundled: entry.bundled,
         // 百宝袋优先：更新一个来自百宝袋的模块时，必须从百宝袋下载，
         // 不能用 id 去旧的在线仓库找同名模块（否则会装回 1.0.9 旧版）。
-        baibao: (_baibaoIndex?.entries ?? const <ModuleIndexEntry>[])
+        baibao: ((_baibaoUnlocked ? _baibaoIndex?.entries : null) ??
+                const <ModuleIndexEntry>[])
             .any((candidate) => candidate.id == entry.id),
       ),
     ),
@@ -748,7 +780,9 @@ class _ModulesPageState extends State<ModulesPage>
         latest[entry.id] = entry;
       }
     }
-    for (final entry in _baibaoIndex?.entries ?? const <ModuleIndexEntry>[]) {
+    for (final entry in (_baibaoUnlocked
+        ? _baibaoIndex?.entries
+        : null) ?? const <ModuleIndexEntry>[]) {
       final current = latest[entry.id];
       if (current == null ||
           isNewerModuleVersion(entry.version, current.version) ||

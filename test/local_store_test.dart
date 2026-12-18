@@ -873,4 +873,59 @@ void main() {
       expect(store.savedProxies, ['http://a:1']);
     });
   });
+
+  group('baibaoUnlocked', () {
+    Map<String, dynamic> settingsOf(LocalStore store) =>
+        jsonDecode(_file(store, 'settings.json').readAsStringSync())
+            as Map<String, dynamic>;
+
+    void writeSettings(LocalStore store, Map<String, dynamic> data) =>
+        _file(store, 'settings.json').writeAsStringSync(jsonEncode(data));
+
+    test('普通百宝袋码解锁 30 天内有效，超过 30 天失效', () async {
+      final files = temporaryFiles();
+      var store = await openStore(const {}, null, files);
+      await store.setBaibaoUnlocked();
+      expect(store.baibaoUnlocked, isTrue);
+
+      final data = settingsOf(store);
+      data['baibaoUnlockedAt'] =
+          DateTime.now().millisecondsSinceEpoch -
+          const Duration(days: 31).inMilliseconds;
+      writeSettings(store, data);
+
+      store = await openStore(const {}, null, files);
+      expect(store.baibaoUnlocked, isFalse);
+    });
+
+    test('超级密码/Token 永久解锁不受 30 天限制', () async {
+      final files = temporaryFiles();
+      var store = await openStore(const {}, null, files);
+      await store.setBaibaoUnlocked();
+      await store.setBaibaoUnlockedForever();
+
+      final data = settingsOf(store);
+      data['baibaoUnlockedAt'] =
+          DateTime.now().millisecondsSinceEpoch -
+          const Duration(days: 90).inMilliseconds;
+      writeSettings(store, data);
+
+      store = await openStore(const {}, null, files);
+      expect(store.baibaoUnlocked, isTrue);
+    });
+
+    test('旧版永久 true 标记迁移为从现在起 30 天', () async {
+      final files = temporaryFiles();
+      final seed = await openStore(const {}, null, files);
+      final data = settingsOf(seed);
+      data['baibaoUnlocked'] = true;
+      writeSettings(seed, data);
+
+      final store = await openStore(const {}, null, files);
+      expect(store.baibaoUnlocked, isTrue);
+      final migrated = settingsOf(store);
+      expect(migrated['baibaoUnlocked'], isNull);
+      expect(migrated['baibaoUnlockedAt'], isA<int>());
+    });
+  });
 }

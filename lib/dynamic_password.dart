@@ -28,6 +28,10 @@ const String _alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 // 抄录下来妥善保存；它不受 3 小时时效限制。在百宝袋里只进普通视图，管理仍需 Token。
 const String superPassword = 'Z2T7S-P2DC2-M58R2-TQS7P';
 
+/// 判断输入是否为超级密码（忽略大小写、分隔符与易混字符）。
+bool isSuperPassword(String input) =>
+    _normalizeCode(input) == _normalizeCode(superPassword);
+
 // 时效码有效期（分钟）。
 const int _validMinutes = 180;
 

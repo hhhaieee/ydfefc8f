@@ -134,6 +134,22 @@ class LocalStore extends ChangeNotifier {
       return;
     }
     _settings = await _readMap(_settingsFile);
+    // 旧版永久解锁标记迁移：旧数据只有 bool true，无法区分来源，
+    // 升级后按“从现在起 30 天”处理，避免老用户升级当天被直接判过期。
+    if (_settings['baibaoUnlocked'] == true &&
+        _settings['baibaoUnlockedForever'] != true &&
+        _settings['baibaoUnlockedAt'] is! int) {
+      final migrated = {
+        ..._settings,
+        'baibaoUnlockedAt': DateTime.now().millisecondsSinceEpoch,
+      }..remove('baibaoUnlocked');
+      _settings = migrated;
+      try {
+        await _write(_settingsFile, migrated);
+      } catch (_) {
+        // 写盘失败不影响本次内存中的迁移结果。
+      }
+    }
     SourceSite.arrange(sourceOrder);
     // 每次启动/重新加载都重置成人片源解锁态：锁开着→启动即锁定，锁关着→默认解锁。
     _adultUnlocked = !adultLockEnabled;
@@ -452,11 +468,29 @@ class LocalStore extends ChangeNotifier {
 
   Future<void> setTributeUnlocked() => _setting('tributeUnlocked', true);
 
-  /// 百宝袋普通视图是否已解锁（输入百宝袋码/超级码后永久保存，无需重复输入）。
-  /// 管理入口另由有效 GitHub Token 决定，与此无关。
-  bool get baibaoUnlocked => _flag('baibaoUnlocked', false);
+  /// 百宝袋普通视图解锁有效期：普通百宝袋码解锁 30 天后需重新输入；
+  /// 超级密码与 Token 解锁永久有效（存在 baibaoUnlockedForever）。
+  static const baibaoUnlockDuration = Duration(days: 30);
 
-  Future<void> setBaibaoUnlocked() => _setting('baibaoUnlocked', true);
+  /// 百宝袋普通视图是否已解锁。管理入口另由有效 GitHub Token 决定，与此无关。
+  bool get baibaoUnlocked {
+    if (_flag('baibaoUnlockedForever', false)) return true;
+    final at = _settings['baibaoUnlockedAt'];
+    if (at is! int) return false;
+    final elapsed = DateTime.now().millisecondsSinceEpoch - at;
+    return elapsed >= -60000 &&
+        elapsed <= baibaoUnlockDuration.inMilliseconds;
+  }
+
+  /// 普通百宝袋码验证通过：30 天内有效。
+  Future<void> setBaibaoUnlocked() => _setting(
+    'baibaoUnlockedAt',
+    DateTime.now().millisecondsSinceEpoch,
+  );
+
+  /// 超级密码或有效 Token 验证通过：永久解锁。
+  Future<void> setBaibaoUnlockedForever() =>
+      _setting('baibaoUnlockedForever', true);
 
   bool get adultLockEnabled => _flag('adultLockEnabled', false);
 
