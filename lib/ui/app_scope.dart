@@ -8,6 +8,22 @@ enum FormFactor { phone, pad, window, television }
 
 const televisionInset = 58.0;
 
+/// 手机 / 平板竖屏底部悬浮停靠栏（胶囊栏 + 搜索圆钮）在页面之上占用的高度：
+/// 停靠栏上内边距 4 + 本体高 62 + 下内边距 4，不含系统底部安全区。
+/// 停靠栏浮在页面内容之上，列表底部要预留出这个高度，最后一条才能滚到栏上方。
+const shellDockHeight = 70.0;
+
+/// 当前页面被底部停靠栏盖住的高度（含系统底部安全区）；没有停靠栏时返回 0。
+double shellDockInset(BuildContext context) {
+  final form = AppScope.formFactorOf(context);
+  final docked =
+      form == FormFactor.phone ||
+      (form == FormFactor.pad &&
+          MediaQuery.orientationOf(context) == Orientation.portrait);
+  if (!docked) return 0;
+  return MediaQuery.paddingOf(context).bottom + shellDockHeight;
+}
+
 /// 推荐刷剧流是否进入了标准全屏播放器。
 /// 为 true 时隐藏 AppShell 底部 dock 与推荐页顶栏，让全屏播放器独占屏幕。
 final ValueNotifier<bool> recommendFullscreen = ValueNotifier<bool>(false);

@@ -7,6 +7,11 @@ import (
 	"time"
 )
 
+// maxNativeReads 是同时进行中的读请求上限。聚合搜索会按站源逐个排队，
+// 同时并行数量由前端控制；这里留出余量给首页/推荐等其它页面的读请求，
+// 避免正常并发被误判为「请求过多」。
+const maxNativeReads = 24
+
 type nativeReadRequest struct {
 	sequence int64
 	cancel   context.CancelFunc
@@ -34,7 +39,7 @@ func (engine *nativeEngine) beginRead(ctx context.Context, input nativeInput) (c
 	if previous.cancel != nil {
 		previous.cancel()
 	}
-	if engine.readCount >= 16 || len(engine.reads) >= 128 && previous.sequence == 0 {
+	if engine.readCount >= maxNativeReads || len(engine.reads) >= 128 && previous.sequence == 0 {
 		return nil, nil, errors.New("正在处理的请求较多，请稍后重试")
 	}
 	work, cancel := context.WithCancel(ctx)

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../aggregate_search.dart';
 import '../../core_bridge.dart';
 import '../../drama_feed.dart';
 import '../../explore_feed.dart';
@@ -95,6 +96,7 @@ class SearchTabState extends State<SearchTab> {
     unawaited(_repository.cancelSuggestions());
     _results?.dispose();
     _clearAggregateResults();
+    _aggregatePool.dispose();
     if (widget.feed == null) _explore?.dispose();
     _controller.dispose();
     _focus.dispose();
@@ -191,7 +193,7 @@ class SearchTabState extends State<SearchTab> {
         television ? televisionInset : inset,
         8,
         television ? televisionInset : inset,
-        8,
+        _bottomClearance(context, television),
       ),
       children: [
         for (final item in _suggestions)
@@ -241,8 +243,42 @@ class SearchTabState extends State<SearchTab> {
     });
   }
 
+  /// 聚合搜索调度：一次搜索会覆盖十几个站源，全部同时下发会把原生层的
+  /// 读请求名额（见 app_requests.go）占满，后面的站源直接收到
+  /// 「正在处理的请求较多，请稍后重试」。这里排队，最多 6 个站源并行，
+  /// 其余等名额空出来再补位，结果仍是逐站点亮；仍撞满名额时自动退避重试一次。
+  static const _aggregateConcurrency = 6;
+  late final AggregateSearchPool<_AggregateSiteResult> _aggregatePool =
+      AggregateSearchPool<_AggregateSiteResult>(
+        limit: _aggregateConcurrency,
+        retryDelay: const Duration(milliseconds: 1200),
+        keep: _aggregateResults.contains,
+        run: (result) async {
+          if (mounted && _aggregateResults.contains(result)) {
+            setState(() {
+              result.loading = true;
+              result.error = '';
+            });
+          }
+          await result.feed.reload(force: true);
+        },
+        isBusy: (result) {
+          final error = result.feed.error;
+          return error.contains('请求较多') || error.contains('请稍后重试');
+        },
+      );
+
   /// 释放聚合结果，切换模式 / 清空 / dispose 时调用。
   void _clearAggregateResults() {
+    // 仍在路上的请求按站源定向取消，免得旧关键词占着原生层的读名额，
+    // 又拖慢紧接着的新一轮搜索；首页/分类的目录请求不受影响。
+    _aggregatePool.clear();
+    if (_aggregateResults.isNotEmpty) {
+      final ids = [for (final result in _aggregateResults) result.site.id];
+      unawaited(
+        _repository.cancelSearchCatalogs(ids).catchError((Object _) {}),
+      );
+    }
     for (final result in _aggregateResults) {
       result.dispose();
     }
@@ -285,17 +321,8 @@ class SearchTabState extends State<SearchTab> {
       _aggregateResults.add(result);
     }
     for (final result in _aggregateResults) {
-      unawaited(_loadAggregateSite(result));
+      _aggregatePool.add(result);
     }
-  }
-
-  Future<void> _loadAggregateSite(_AggregateSiteResult result) async {
-    if (!mounted) return;
-    setState(() {
-      result.loading = true;
-      result.error = '';
-    });
-    await result.feed.reload(force: true);
   }
 
   void _onAggregateFeedChanged(_AggregateSiteResult result) {
@@ -307,6 +334,14 @@ class SearchTabState extends State<SearchTab> {
         result.error = feed.error;
       });
     }
+  }
+
+  /// 列表底部留白：电视为 27；手机与平板竖屏要避开底部悬浮停靠栏，
+  /// 否则最后一块结果会被胶囊栏 / 搜索圆钮盖住、点不到。
+  double _bottomClearance(BuildContext context, bool television) {
+    if (television) return 27;
+    final dock = shellDockInset(context);
+    return dock > 0 ? dock + 12 : 16;
   }
 
   void _open(Drama drama) =>
@@ -604,11 +639,7 @@ class SearchTabState extends State<SearchTab> {
             ],
             SliverPadding(
               padding: EdgeInsets.only(
-                bottom: television
-                    ? 27
-                    : AppScope.formFactorOf(context) == FormFactor.phone
-                    ? MediaQuery.paddingOf(context).bottom + 16
-                    : 16,
+                bottom: _bottomClearance(context, television),
               ),
             ),
           ],
@@ -732,11 +763,7 @@ class SearchTabState extends State<SearchTab> {
               ),
               SliverPadding(
                 padding: EdgeInsets.only(
-                  bottom: television
-                      ? 27
-                      : AppScope.formFactorOf(context) == FormFactor.phone
-                      ? MediaQuery.paddingOf(context).bottom + 16
-                      : 16,
+                  bottom: _bottomClearance(context, television),
                 ),
               ),
             ],
@@ -790,7 +817,7 @@ class SearchTabState extends State<SearchTab> {
                 inset,
                 8,
                 inset,
-                television ? 27 : 16,
+                _bottomClearance(context, television),
               ),
               sliver: SliverToBoxAdapter(child: FeedFooter(feed: results)),
             ),
@@ -804,7 +831,12 @@ class SearchTabState extends State<SearchTab> {
   Widget _aggregateBody(BuildContext context, double inset, bool television) {
     final colors = Theme.of(context).colorScheme;
     return ListView.separated(
-      padding: EdgeInsets.fromLTRB(0, 8, 0, television ? 27 : 16),
+      padding: EdgeInsets.fromLTRB(
+        0,
+        8,
+        0,
+        _bottomClearance(context, television),
+      ),
       itemCount: _aggregateResults.length,
       separatorBuilder: (_, _) => const Divider(height: 1, indent: 16),
       itemBuilder: (context, index) =>
@@ -887,7 +919,7 @@ class SearchTabState extends State<SearchTab> {
                   ),
                 ),
                 TextButton(
-                  onPressed: () => _loadAggregateSite(result),
+                  onPressed: () => _aggregatePool.add(result),
                   child: const Text('重试'),
                 ),
               ],

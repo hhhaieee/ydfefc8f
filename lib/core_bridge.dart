@@ -174,6 +174,10 @@ abstract class AppRepository {
     required int durationMs,
   }) async => throw AppFailure(tr('当前环境不支持弹幕'));
   Future<void> cancelCatalog() async {}
+
+  /// 只取消这些站源的「搜索」目录请求（`catalog-<source>-search`），
+  /// 不影响首页/分类正在加载的目录。聚合搜索换关键词或离开页面时调用。
+  Future<void> cancelSearchCatalogs(Iterable<String> sources) async {}
   Future<void> cancelSuggestions() async {}
   Future<void> cancelRecommendations() async {}
   Future<Drama?> supplementMetadata(Drama drama) async => null;
@@ -579,6 +583,26 @@ class NativeRepository extends AppRepository {
 
   @override
   Future<void> cancelCatalog() => _cancelReads('catalog-');
+
+  @override
+  Future<void> cancelSearchCatalogs(Iterable<String> sources) async {
+    final scopes = {for (final source in sources) 'catalog-$source-search'};
+    final reads = _activeReads.entries
+        .where((entry) => scopes.contains(entry.key))
+        .toList();
+    await Future.wait(
+      reads.map((entry) async {
+        try {
+          await _call({
+            'action': 'cancelRead',
+            'session': '$_readOwner:${entry.key}',
+            'sequence': entry.value,
+          });
+        } catch (_) {}
+      }),
+    );
+  }
+
   @override
   Future<void> cancelSuggestions() => _cancelReads('suggestions');
   @override
