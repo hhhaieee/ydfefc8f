@@ -73,6 +73,94 @@ String _nativeRequest(String body) {
   }
 }
 
+/// 应用前后台状态，用来给核心请求的超时计时扣掉后台时间。
+///
+/// iOS 进入后台后进程被冻结，[Future.timeout] 仍按墙钟计时，切回前台时
+/// 会立刻把还在路上的 resolve/preload 判成超时（“站源响应超时”）。
+/// 后台期间暂停计时，回到前台后接着走剩余时间。
+abstract final class RequestTimeoutClock {
+  static bool _foreground = true;
+  static final _timers = <_RequestDeadline>{};
+
+  /// 由应用生命周期驱动：进入后台传 false，回到前台传 true。
+  static void setForeground(bool value) {
+    if (_foreground == value) return;
+    _foreground = value;
+    for (final timer in _timers.toList()) {
+      if (value) {
+        timer._arm();
+      } else {
+        timer._pause();
+      }
+    }
+  }
+
+  static Future<T> guard<T>(Future<T> future, Duration timeout) {
+    final deadline = _RequestDeadline(timeout);
+    _timers.add(deadline);
+    deadline._arm();
+    final result = Completer<T>();
+    future.then(
+      (value) {
+        if (deadline._expired) return;
+        deadline._cancel();
+        result.complete(value);
+      },
+      onError: (Object error, StackTrace stack) {
+        if (deadline._expired) return;
+        deadline._cancel();
+        result.completeError(error, stack);
+      },
+    );
+    deadline._done.future.then((_) {
+      if (!result.isCompleted) {
+        result.completeError(TimeoutException('request timeout', timeout));
+      }
+    });
+    return result.future;
+  }
+}
+
+class _RequestDeadline {
+  _RequestDeadline(this._remaining);
+
+  Duration _remaining;
+  final Stopwatch _watch = Stopwatch();
+  Timer? _timer;
+  bool _expired = false;
+  final _done = Completer<void>();
+
+  void _arm() {
+    if (_expired || !RequestTimeoutClock._foreground) return;
+    _timer?.cancel();
+    _watch
+      ..reset()
+      ..start();
+    _timer = Timer(_remaining, () {
+      _expired = true;
+      RequestTimeoutClock._timers.remove(this);
+      if (!_done.isCompleted) _done.complete();
+    });
+  }
+
+  void _pause() {
+    if (_expired) return;
+    _timer?.cancel();
+    _timer = null;
+    if (_watch.isRunning) {
+      _watch.stop();
+      _remaining -= _watch.elapsed;
+      if (_remaining.isNegative) _remaining = Duration.zero;
+    }
+  }
+
+  void _cancel() {
+    _timer?.cancel();
+    _timer = null;
+    RequestTimeoutClock._timers.remove(this);
+  }
+}
+
 abstract final class _NativeWorkers {
   static const _maxIdle = 8;
   static final _idle = <SendPort>[];
@@ -1048,7 +1136,8 @@ class NativeRepository extends AppRepository {
         input['force'] = true;
       }
       final body = jsonEncode(input);
-      final response = await _NativeWorkers.request(body).timeout(
+      final response = await RequestTimeoutClock.guard(
+        _NativeWorkers.request(body),
         Duration(
           seconds: action == 'moveDownloads' || action == 'deleteAllData'
               ? 620

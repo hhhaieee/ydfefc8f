@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 
 import 'package:duanju_app/core_bridge.dart';
@@ -16,6 +17,9 @@ class _PlaybackRepository extends FakeRepository {
   final preloaded = <int>[];
   var fallbacks = 0;
   var resolveFailure = '';
+  var cancelPreloads = 0;
+  Completer<PlaybackPlan?>? preloadGate;
+  Completer<PlaybackPlan>? resolveGate;
   var _sessions = 0;
 
   PlaybackPlan _plan({int route = 0}) {
@@ -39,6 +43,11 @@ class _PlaybackRepository extends FakeRepository {
   }) async {
     resolved.add((episode: episode.number, quality: quality));
     if (resolveFailure.isNotEmpty) throw AppFailure(resolveFailure);
+    final gate = resolveGate;
+    if (gate != null) {
+      resolveGate = null;
+      return gate.future;
+    }
     return _plan();
   }
 
@@ -56,7 +65,14 @@ class _PlaybackRepository extends FakeRepository {
     bool online = false,
   }) async {
     preloaded.add(episode.number);
+    final gate = preloadGate;
+    if (gate != null) return gate.future;
     return _plan();
+  }
+
+  @override
+  Future<void> cancelPreload() async {
+    cancelPreloads++;
   }
 
   @override
@@ -185,69 +201,75 @@ void main() {
     expect(store.watched(_show.id)!.episode, 3);
   });
 
-  test('normal player: next() on the last season jumps to the next season first episode', () async {
-    final repository = _PlaybackRepository();
-    final store = await openStore();
-    final season2 = drama('show-s2', title: '测试剧第二季');
-    final base = dramaDetail(_show, count: 3);
-    final detailWithSeasons = DramaDetail(
-      _show,
-      base.episodes,
-      seasons: [
-        DramaSeason(number: 1, drama: _show),
-        DramaSeason(number: 2, drama: season2),
-      ],
-    );
-    repository.details[season2.id] = dramaDetail(season2, count: 3);
-    final (session, _) = await _open(
-      repository,
-      store,
-      detailOverride: detailWithSeasons,
-      index: 2, // 本季最后一集
-    );
+  test(
+    'normal player: next() on the last season jumps to the next season first episode',
+    () async {
+      final repository = _PlaybackRepository();
+      final store = await openStore();
+      final season2 = drama('show-s2', title: '测试剧第二季');
+      final base = dramaDetail(_show, count: 3);
+      final detailWithSeasons = DramaDetail(
+        _show,
+        base.episodes,
+        seasons: [
+          DramaSeason(number: 1, drama: _show),
+          DramaSeason(number: 2, drama: season2),
+        ],
+      );
+      repository.details[season2.id] = dramaDetail(season2, count: 3);
+      final (session, _) = await _open(
+        repository,
+        store,
+        detailOverride: detailWithSeasons,
+        index: 2, // 本季最后一集
+      );
 
-    expect(session.hasNext, isFalse);
-    expect(session.hasNextOrSeason, isTrue);
-    final moved = await session.next();
-    for (var i = 0; i < 10; i++) {
-      await pumpEventQueue();
-    }
+      expect(session.hasNext, isFalse);
+      expect(session.hasNextOrSeason, isTrue);
+      final moved = await session.next();
+      for (var i = 0; i < 10; i++) {
+        await pumpEventQueue();
+      }
 
-    expect(moved, isTrue);
-    expect(session.detail.drama.id, season2.id);
-    expect(session.index, 0); // 下一季第一集
-  });
+      expect(moved, isTrue);
+      expect(session.detail.drama.id, season2.id);
+      expect(session.index, 0); // 下一季第一集
+    },
+  );
 
-  test('normal player: finishing the last season auto-advances to the next season first episode', () async {
-    final repository = _PlaybackRepository();
-    final store = await openStore();
-    final season2 = drama('show-s2', title: '测试剧第二季');
-    final base = dramaDetail(_show, count: 3);
-    final detailWithSeasons = DramaDetail(
-      _show,
-      base.episodes,
-      seasons: [
-        DramaSeason(number: 1, drama: _show),
-        DramaSeason(number: 2, drama: season2),
-      ],
-    );
-    repository.details[season2.id] = dramaDetail(season2, count: 3);
-    final (session, player) = await _open(
-      repository,
-      store,
-      detailOverride: detailWithSeasons,
-      index: 2, // 本季最后一集
-    );
+  test(
+    'normal player: finishing the last season auto-advances to the next season first episode',
+    () async {
+      final repository = _PlaybackRepository();
+      final store = await openStore();
+      final season2 = drama('show-s2', title: '测试剧第二季');
+      final base = dramaDetail(_show, count: 3);
+      final detailWithSeasons = DramaDetail(
+        _show,
+        base.episodes,
+        seasons: [
+          DramaSeason(number: 1, drama: _show),
+          DramaSeason(number: 2, drama: season2),
+        ],
+      );
+      repository.details[season2.id] = dramaDetail(season2, count: 3);
+      final (session, player) = await _open(
+        repository,
+        store,
+        detailOverride: detailWithSeasons,
+        index: 2, // 本季最后一集
+      );
 
-    player.progress(_seconds(99.5), duration: _seconds(100));
-    player.finish();
-    for (var i = 0; i < 10; i++) {
-      await pumpEventQueue();
-    }
+      player.progress(_seconds(99.5), duration: _seconds(100));
+      player.finish();
+      for (var i = 0; i < 10; i++) {
+        await pumpEventQueue();
+      }
 
-    expect(session.detail.drama.id, season2.id);
-    expect(session.index, 0); // 下一季第一集
-  });
+      expect(session.detail.drama.id, season2.id);
+      expect(session.index, 0); // 下一季第一集
+    },
+  );
 
   test('a player error switches to the other route at the same spot', () async {
     final repository = _PlaybackRepository();
@@ -533,7 +555,7 @@ void main() {
   });
 
   test(
-    'the next episode opens near the end and keeps loading while paused',
+    'a long episode still opens near the end and keeps loading while paused',
     () async {
       final repository = _PlaybackRepository();
       final store = await openStore();
@@ -546,14 +568,14 @@ void main() {
 
       session.togglePlayback();
       player.state = player.state.copyWith(buffer: _seconds(24));
-      player.progress(_seconds(20), duration: _seconds(100));
+      player.progress(_seconds(20), duration: _seconds(3600));
       await Future<void>.delayed(const Duration(milliseconds: 700));
       await pumpEventQueue();
       expect(repository.preloaded, isEmpty);
       expect(session.standbyIndex, -1);
 
-      player.state = player.state.copyWith(buffer: _seconds(64));
-      player.progress(_seconds(60), duration: _seconds(100));
+      player.state = player.state.copyWith(buffer: _seconds(3590));
+      player.progress(_seconds(3560), duration: _seconds(3600));
       await Future<void>.delayed(const Duration(milliseconds: 700));
       await pumpEventQueue();
 
@@ -561,6 +583,101 @@ void main() {
       expect(session.standbyIndex, 1);
     },
   );
+
+  test('short episodes preload the next one early', () async {
+    final repository = _PlaybackRepository();
+    final store = await openStore();
+    final standby = FakePlayer();
+    final (session, player) = await _open(repository, store, standby: standby);
+
+    // 2 分钟短剧：刚播 3 秒就应开始准备下一集，而不是等到过半/只剩 45 秒。
+    player.state = player.state.copyWith(buffer: _seconds(20));
+    player.progress(_seconds(3), duration: _seconds(120));
+    await Future<void>.delayed(const Duration(milliseconds: 700));
+    await pumpEventQueue();
+
+    expect(repository.preloaded, [2]);
+    expect(session.standbyIndex, 1);
+  });
+
+  test(
+    'switching while the next episode is still preloading reuses it',
+    () async {
+      final repository = _PlaybackRepository()
+        ..preloadGate = Completer<PlaybackPlan?>();
+      final store = await openStore();
+      final standby = FakePlayer();
+      final (session, player) = await _open(
+        repository,
+        store,
+        standby: standby,
+      );
+
+      player.state = player.state.copyWith(buffer: _seconds(20));
+      player.progress(_seconds(3), duration: _seconds(120));
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      await pumpEventQueue();
+      expect(repository.preloaded, [2]);
+      expect(session.standbyIndex, -1);
+
+      final switching = session.play(1);
+      await pumpEventQueue();
+      // 仍在等下一集的预加载结果，不应取消它重新解析。
+      expect(repository.resolved, hasLength(1));
+      expect(session.ready, isFalse);
+
+      repository.preloadGate!.complete(
+        const PlaybackPlan(
+          url: 'https://media.test/preloaded.m3u8',
+          session: 'preloaded-session',
+        ),
+      );
+      await switching;
+      await pumpEventQueue();
+
+      expect(repository.resolved, hasLength(1));
+      expect(repository.preloaded, [2]);
+      expect(session.index, 1);
+      expect(session.ready, isTrue);
+      expect(player.opened.last.uri, 'https://media.test/preloaded.m3u8');
+      expect(repository.released, isNot(contains('preloaded-session')));
+    },
+  );
+
+  test('buffering does not cancel a running preload', () async {
+    final repository = _PlaybackRepository()
+      ..preloadGate = Completer<PlaybackPlan?>();
+    final store = await openStore();
+    final (session, player) = await _open(repository, store);
+
+    player.state = player.state.copyWith(buffer: _seconds(20));
+    player.progress(_seconds(3), duration: _seconds(120));
+    await Future<void>.delayed(const Duration(milliseconds: 700));
+    await pumpEventQueue();
+    expect(repository.preloaded, [2]);
+
+    player.buffer(true);
+    await pumpEventQueue();
+    expect(repository.cancelPreloads, 0);
+
+    repository.preloadGate!.complete(
+      const PlaybackPlan(
+        url: 'https://media.test/preloaded.m3u8',
+        session: 'preloaded-session',
+      ),
+    );
+    await pumpEventQueue();
+    player.buffer(false);
+    await pumpEventQueue();
+
+    player.progress(_seconds(119.5), duration: _seconds(120));
+    player.finish();
+    await pumpEventQueue();
+
+    expect(repository.resolved, hasLength(1));
+    expect(session.index, 1);
+    expect(player.opened.last.uri, 'https://media.test/preloaded.m3u8');
+  });
 
   test(
     'feed mode delays the next episode until playback passes halfway',
@@ -597,11 +714,7 @@ void main() {
     () async {
       final repository = _PlaybackRepository();
       final store = await openStore();
-      final (session, player) = await _open(
-        repository,
-        store,
-        feedMode: true,
-      );
+      final (session, player) = await _open(repository, store, feedMode: true);
       var fullscreenCalls = 0;
       var advanceCalls = 0;
       session.onFeedEpisodeComplete = () => fullscreenCalls++;
@@ -1109,4 +1222,41 @@ void main() {
       expect(player.state.playing, isFalse);
     },
   );
+
+  test('后台停留后回到前台会重开仍在解析的当前集', () async {
+    final store = await openStore();
+    final repository = _PlaybackRepository()..resolveGate = Completer();
+    final oldThreshold = PlaybackSession.backgroundReloadAfter;
+    PlaybackSession.backgroundReloadAfter = const Duration(milliseconds: 10);
+    addTearDown(() => PlaybackSession.backgroundReloadAfter = oldThreshold);
+    final (session, player) = await _open(repository, store);
+
+    expect(session.loading, isTrue);
+    expect(session.error, isNull);
+    expect(repository.resolved, hasLength(1));
+
+    session.setForeground(false);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    session.setForeground(true);
+    await pumpEventQueue();
+
+    expect(repository.resolved, hasLength(2));
+    expect(session.loading, isFalse);
+    expect(session.error, isNull);
+    expect(player.opened, hasLength(1));
+    expect(player.state.playing, isTrue);
+  });
+
+  test('短暂切后台不会打断进行中的解析', () async {
+    final store = await openStore();
+    final repository = _PlaybackRepository()..resolveGate = Completer();
+    final (session, _) = await _open(repository, store);
+
+    session.setForeground(false);
+    session.setForeground(true);
+    await pumpEventQueue();
+
+    expect(repository.resolved, hasLength(1));
+    expect(session.loading, isTrue);
+  });
 }

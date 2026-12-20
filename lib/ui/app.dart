@@ -106,6 +106,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      RequestTimeoutClock.setForeground(true);
       _loadSystemColor();
       _webDavSync?.onResumed();
       // 回到前台说明网络可能在后台被切换（如换 WiFi）。作废旧 ping 结果，
@@ -122,6 +123,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
       unawaited(PictureInPicture.instance.setAutoEnterSuppressed(false));
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
+      RequestTimeoutClock.setForeground(false);
       _webDavSync?.onPaused();
     }
   }

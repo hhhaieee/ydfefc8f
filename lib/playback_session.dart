@@ -291,6 +291,7 @@ class PlaybackSession extends ChangeNotifier {
 
   final AppRepository repository;
   final LocalStore store;
+
   /// 是否把观看进度写入历史。推荐刷剧流初始为 false：刷过的剧不进历史；
   /// 点进全屏后由 beginHistoryRecording 打开，此后进度写入历史。
   bool recordHistory;
@@ -353,6 +354,12 @@ class PlaybackSession extends ChangeNotifier {
   Timer? _seekWatchdog;
   Timer? _firstFrameWatchdog;
   DateTime? _pausedSince;
+  DateTime? _leftForegroundAt;
+  bool _playIntentBeforeBackground = false;
+
+  /// 后台停留超过该时长再回到前台，未完成的加载直接重开：
+  /// iOS 挂起期间在途请求多半已经断开，继续等只会走到超时。
+  static Duration backgroundReloadAfter = const Duration(seconds: 10);
   DateTime? _sleepAt;
   int _sleepMinutes = 0;
   bool _sleepAtEpisodeEnd = false;
@@ -466,6 +473,7 @@ class PlaybackSession extends ChangeNotifier {
   DanmakuStyle get danmakuStyle => DanmakuStyle.of(store.playbackPreferences);
   bool get hasPrevious => _index > 0;
   bool get hasNext => _index + 1 < detail.episodes.length;
+
   /// 是否还能「往后」：本季还有下一集，或本季播完但有下一季。
   /// 供常规播放器/画中画/系统媒体控制的「下一集」按钮启用判断使用。
   bool get hasNextOrSeason => hasNext || detail.nextSeason != null;
@@ -683,8 +691,15 @@ class PlaybackSession extends ChangeNotifier {
     );
   }
 
+  /// 短剧单集只有几分钟：若等进度过半或只剩 45 秒才准备下一集，
+  /// 慢源（解析可达数十秒）的预加载来不及完成，切集时再取消重来，
+  /// 连播几集就会一直转圈。短剧从开播几秒后就提前准备下一集。
+  static const _shortEpisode = Duration(minutes: 8);
+
   void _syncPreload() {
     if (_closed) return;
+    // 正在解析并等待切集复用的预加载（见 play 里的 join）不能被这里清掉。
+    if (_loading) return;
     if (!_foreground ||
         _plan?.local == true ||
         !ready ||
@@ -700,6 +715,8 @@ class PlaybackSession extends ChangeNotifier {
     final duration = state.duration.inMilliseconds;
     final position = state.position.inMilliseconds;
     final ahead = state.buffer.inMilliseconds - position;
+    final shortEpisode =
+        duration > 0 && duration <= _shortEpisode.inMilliseconds;
     if (feedMode) {
       // 推荐沉浸刷剧：过半前把缓冲资源让给「预开下一剧」（推荐流预热器负责），
       // 本剧下一集的预开/预加载推迟到进度过半之后再追加。
@@ -715,7 +732,7 @@ class PlaybackSession extends ChangeNotifier {
       }
       if (_standbyIndex >= 0 ||
           duration <= 0 ||
-          duration - position > 45000 ||
+          (!shortEpisode && duration - position > 45000) ||
           ahead < 3000) {
         return;
       }
@@ -730,18 +747,21 @@ class PlaybackSession extends ChangeNotifier {
       }
       if (_queuedIndex >= 0 ||
           duration <= 0 ||
-          duration - position > 45000 ||
+          (!shortEpisode && duration - position > 45000) ||
           ahead < 3000) {
         return;
       }
     } else {
       if (!state.playing || state.buffering || !_playIntent) {
-        _preloader.pause();
+        // 缓冲抖动或暂停时不取消已经在路上的预加载（慢源解析几十秒）。
+        _preloader.hold();
         return;
       }
       if (duration <= 0 ||
           position < 2000 ||
-          (position < duration ~/ 2 && duration - position > 45000) ||
+          (!shortEpisode &&
+              position < duration ~/ 2 &&
+              duration - position > 45000) ||
           ahead < 5000) {
         return;
       }
@@ -1148,7 +1168,17 @@ class PlaybackSession extends ChangeNotifier {
             online: _online,
           )
         : null;
-    _preloader.clear();
+    // 预加载还在路上时接上它：慢源解析要几十秒，切集时取消重来等于再等一遍。
+    // 只有没有可复用的预加载结果/进行中任务时才清空预加载器。
+    final pending = recovery == null && warmed == null
+        ? _preloader.join(
+            detail.drama,
+            detail.episodes[index],
+            quality: _quality,
+            online: _online,
+          )
+        : null;
+    if (pending == null) _preloader.clear();
     final ticket = ++_generation;
     _seekSequence++;
     _seekWatchdog?.cancel();
@@ -1193,10 +1223,20 @@ class PlaybackSession extends ChangeNotifier {
         }
       });
       if (!_current(ticket)) return;
+      PlaybackPlan? claimed;
+      if (retained == null && warmed == null && pending != null) {
+        claimed = await pending;
+        if (!_current(ticket)) {
+          if (claimed != null) await _release(claimed.session);
+          return;
+        }
+      }
       prepared = retained != null
           ? await _loader.fallback(retained!)
           : warmed != null
           ? await _loader.use(warmed)
+          : claimed != null
+          ? await _loader.use(claimed)
           : await _loader.load(
               detail.drama,
               detail.episodes[index],
@@ -1755,7 +1795,10 @@ class PlaybackSession extends ChangeNotifier {
       unawaited(
         player
             .seek(target)
-            .then((_) => player.state.playing ? Future<void>.value() : player.play())
+            .then(
+              (_) =>
+                  player.state.playing ? Future<void>.value() : player.play(),
+            )
             .catchError((Object _) {}),
       );
     });
@@ -2123,17 +2166,17 @@ class PlaybackSession extends ChangeNotifier {
   /// 设置「离开应用后」的播放方式，与设置页的三选一保持同一份偏好。
   /// 两个开关互斥：[background] 与 [pip] 只会有一个为 true；两者都 false
   /// 即为「离开即暂停」。供播放器「播放设置」弹窗调用，状态与设置页自动同步。
-  Future<void> setLeaveBehavior({required bool background, required bool pip}) async {
+  Future<void> setLeaveBehavior({
+    required bool background,
+    required bool pip,
+  }) async {
     final prefs = _preferences;
     if (background == prefs.backgroundPlayback &&
         pip == prefs.autoPictureInPicture) {
       return;
     }
     await _savePreferences(
-      prefs.copyWith(
-        backgroundPlayback: background,
-        autoPictureInPicture: pip,
-      ),
+      prefs.copyWith(backgroundPlayback: background, autoPictureInPicture: pip),
     );
     _notify();
   }
@@ -2197,6 +2240,8 @@ class PlaybackSession extends ChangeNotifier {
     _sync();
     if (!foreground) {
       endBoost();
+      _playIntentBeforeBackground = _playIntent;
+      _leftForegroundAt = DateTime.now();
       _playIntent = false;
       _pausedSince = DateTime.now();
       _cancelResumeWatchdog();
@@ -2210,8 +2255,35 @@ class PlaybackSession extends ChangeNotifier {
       _notify();
     } else {
       _holdNetworkSpeed();
-      if (_pendingError) _queueRecovery('foreground_pending_error');
+      if (_pendingError) {
+        _queueRecovery('foreground_pending_error');
+      } else {
+        _resumeInterruptedLoad();
+      }
     }
+  }
+
+  /// 切后台回来时当前集还在解析，或刚以超时错误收场：直接重开当前集。
+  /// 后台挂起会让在途请求断开，等原请求只会等到超时；重开后 Go 层缓存命中
+  /// 时也能很快返回。短暂切出则保留进行中的请求不动。
+  void _resumeInterruptedLoad() {
+    final leftAt = _leftForegroundAt;
+    _leftForegroundAt = null;
+    final playWhenReady = _playIntentBeforeBackground;
+    _playIntentBeforeBackground = false;
+    if (_closed || leftAt == null) return;
+    final away = DateTime.now().difference(leftAt);
+    if (away < backgroundReloadAfter) return;
+    final failed = _error != null && !_localFailure && !_loginRequired;
+    if (!_loading && !failed) return;
+    if (_index < 0 || _index >= detail.episodes.length) return;
+    DiaryService.add(
+      '[Play] 后台停留 ${away.inSeconds} 秒，重新加载第 ${_index + 1} 集'
+      '${failed ? '（上次加载失败）' : '（仍在加载）'}',
+    );
+    unawaited(
+      play(_index, position: _resumePosition, playWhenReady: playWhenReady),
+    );
   }
 
   void _setVisible(bool visible) {
@@ -2254,7 +2326,8 @@ class PlaybackSession extends ChangeNotifier {
       );
       try {
         await store.saveWatch(entry, quiet: true);
-        _savedProgressKey = '${detail.drama.id}:$_openedIndex:$position:$duration';
+        _savedProgressKey =
+            '${detail.drama.id}:$_openedIndex:$position:$duration';
         _savedQuietly = true;
         _saveWarning = null;
       } catch (_) {
