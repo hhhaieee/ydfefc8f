@@ -431,7 +431,9 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     if (onExit != null) {
       onExit();
     } else {
-      unawaited(Navigator.maybePop(context));
+      // 不能用 maybePop：全屏时 PopScope.canPop=false，maybePop 会被拦截并回调
+      // _back → _leave → maybePop 的死循环（表现为卡死）。pop 不受 PopScope 拦截。
+      Navigator.of(context).pop();
     }
   }
 
