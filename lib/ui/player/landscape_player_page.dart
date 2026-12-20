@@ -413,13 +413,25 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
       setState(() => _panel = null);
       _scheduleHide();
     } else if (full) {
-      _exit();
+      // 横屏全屏下的返回是「返回上一级」：右下角全屏按钮已负责退出全屏，
+      // 这里不再重复转竖屏，直接回上一页（刷剧流回刷剧流）。
+      _leave();
     } else if (_selecting) {
       _select(false);
     } else if (widget.onExit != null) {
       // 推荐刷剧流：退出全屏后落入的「视频在上+简介选集」态也在 onExit 作用域内，
       // 此时按返回应回到沉浸式刷剧流，而不是 pop 一个并不存在的路由（返回无效）。
       _exit();
+    }
+  }
+
+  /// 返回上一级：推荐刷剧流回刷剧流，其余场景退出播放页（与竖屏播放器一致）。
+  void _leave() {
+    final onExit = widget.onExit;
+    if (onExit != null) {
+      onExit();
+    } else {
+      unawaited(Navigator.maybePop(context));
     }
   }
 
@@ -955,11 +967,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
           height: 56,
           child: Row(
             children: [
-              _icon(
-                Icons.arrow_back_rounded,
-                _isPad ? tr('返回') : tr('退出全屏'),
-                _exit,
-              ),
+              _icon(Icons.arrow_back_rounded, tr('返回'), _leave),
               if (PlayerHomeButton.available(context))
                 const PlayerHomeButton(size: 44),
               const SizedBox(width: 4),
