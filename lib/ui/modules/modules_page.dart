@@ -488,34 +488,59 @@ class _ModulesPageState extends State<ModulesPage>
   }
 
   Future<void> _installFile() => _run(() async {
-    final file = await FilePicker.pickFile(
+    final files = await FilePicker.pickFiles(
       type: FileType.custom,
       allowedExtensions: ['zip'],
     );
-    if (file == null) return;
-    var location = file.path;
-    if (location == null) {
-      final size = await file.length();
-      if (size == null || size > 8 * 1024 * 1024) {
-        throw AppFailure('安装包过大或无法读取');
-      }
-      location = path.join(
-        (await getApplicationCacheDirectory()).path,
-        'module-picked.zip',
-      );
-      await File(location).writeAsBytes(await file.readAsBytes());
+    if (files.isEmpty) return;
+    final tasks = <({String label, Future<SourceModule> Function() prepare})>[];
+    for (var i = 0; i < files.length; i++) {
+      final file = files[i];
+      final label = file.name;
+      tasks.add((
+        label: label,
+        prepare: () async {
+          var location = file.path;
+          if (location == null) {
+            final size = await file.length();
+            if (size == null || size > 8 * 1024 * 1024) {
+              throw AppFailure('安装包过大或无法读取');
+            }
+            location = path.join(
+              (await getApplicationCacheDirectory()).path,
+              'module-picked-$i.zip',
+            );
+            await File(location).writeAsBytes(await file.readAsBytes());
+          }
+          return _repository.prepareModule(file: location);
+        },
+      ));
     }
-    await _install(await _repository.prepareModule(file: location));
+    _show(await installPreparedModules(_repository, _store, tasks));
   });
 
   Future<void> _installAddress() async {
-    final address = await showDialog<String>(
+    final raw = await showDialog<String>(
       context: context,
       builder: (_) => const _AddressDialog(),
     );
-    if (address == null || address.isEmpty) return;
+    if (raw == null) return;
+    final addresses = raw
+        .split(RegExp(r'[\n,，]+'))
+        .map((address) => address.trim())
+        .where((address) => address.isNotEmpty)
+        .toList();
+    if (addresses.isEmpty) return;
+    final tasks = [
+      for (final address in addresses)
+        (
+          label: address,
+          prepare: () => _repository.prepareModule(url: address),
+        ),
+    ];
     await _run(
-      () async => _install(await _repository.prepareModule(url: address)),
+      () async =>
+          _show(await installPreparedModules(_repository, _store, tasks)),
     );
   }
 
@@ -2581,9 +2606,10 @@ class _AddressDialogState extends State<_AddressDialog> {
     content: FormTextField(
       controller: _controller,
       autofocus: true,
-      url: true,
-      decoration: const InputDecoration(hintText: 'https://…/module.zip'),
-      onSubmitted: (_) => _submit(),
+      multiline: true,
+      decoration: const InputDecoration(
+        hintText: '每行一个下载地址，或逗号分隔\nhttps://…/module.zip',
+      ),
     ),
     actions: [
       FocusRing(

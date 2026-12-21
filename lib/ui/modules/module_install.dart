@@ -63,6 +63,39 @@ Future<String> installIndexedModules(
   ].join('，');
 }
 
+/// 手动批量安装：prepare 任务逐个准备、安装，单个失败不影响其余，最后汇总。
+/// label 用于失败提示（本地文件名或下载地址）。
+Future<String> installPreparedModules(
+  AppRepository repository,
+  LocalStore store,
+  List<({String label, Future<SourceModule> Function() prepare})> tasks, {
+  bool enable = true,
+}) async {
+  final failures = <String>[];
+  final notices = <String>[];
+  var installed = 0;
+  for (final task in tasks) {
+    try {
+      final module = await task.prepare();
+      final warning = await applyModuleInstall(
+        repository,
+        store,
+        module,
+        enable: enable,
+      );
+      if (warning != null) notices.add(warning);
+      installed++;
+    } catch (failure) {
+      failures.add('${task.label}：$failure');
+    }
+  }
+  return [
+    '已安装 $installed 个站源',
+    if (failures.isNotEmpty) '${failures.length} 个失败：${failures.join('；')}',
+    ...notices,
+  ].join('，');
+}
+
 Future<void> offerRestoredModules(
   BuildContext context,
   LocalStore store,
