@@ -38,7 +38,7 @@ void main() {
 
     final result = await installPreparedModules(repo, store, tasks);
 
-    expect(result, '已安装 3 个站源');
+    expect(result, '已安装 3 个站源：甲、乙、丙');
     expect(repo.installed, ['甲', '乙', '丙']);
   });
 
@@ -61,7 +61,7 @@ void main() {
 
     final result = await installPreparedModules(repo, store, tasks);
 
-    expect(result, contains('已安装 2 个站源'));
+    expect(result, contains('已安装 2 个站源：好模块、另一个'));
     expect(result, contains('1 个失败'));
     expect(result, contains('坏模块'));
     expect(repo.installed, ['ok', 'two']);

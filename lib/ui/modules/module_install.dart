@@ -73,7 +73,7 @@ Future<String> installPreparedModules(
 }) async {
   final failures = <String>[];
   final notices = <String>[];
-  var installed = 0;
+  final installed = <String>[];
   for (final task in tasks) {
     try {
       final module = await task.prepare();
@@ -84,13 +84,14 @@ Future<String> installPreparedModules(
         enable: enable,
       );
       if (warning != null) notices.add(warning);
-      installed++;
+      installed.add(module.name);
     } catch (failure) {
       failures.add('${task.label}：$failure');
     }
   }
   return [
-    '已安装 $installed 个站源',
+    if (installed.isNotEmpty)
+      '已安装 ${installed.length} 个站源：${installed.join('、')}',
     if (failures.isNotEmpty) '${failures.length} 个失败：${failures.join('；')}',
     ...notices,
   ].join('，');

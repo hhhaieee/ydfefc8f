@@ -409,13 +409,16 @@ class _ModulesPageState extends State<ModulesPage>
     }
   }
 
-  void _show(String message) {
+  void _show(String message, {Duration duration = const Duration(seconds: 4)}) {
     if (mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(message)));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message), duration: duration),
+      );
     }
   }
+
+  void _showInstallResult(String message) =>
+      _show(message, duration: const Duration(seconds: 6));
 
   Future<void> _run(Future<void> Function() work) async {
     if (_busy) return;
@@ -516,7 +519,7 @@ class _ModulesPageState extends State<ModulesPage>
         },
       ));
     }
-    _show(await installPreparedModules(_repository, _store, tasks));
+    _showInstallResult(await installPreparedModules(_repository, _store, tasks));
   });
 
   Future<void> _installAddress() async {
@@ -539,8 +542,9 @@ class _ModulesPageState extends State<ModulesPage>
         ),
     ];
     await _run(
-      () async =>
-          _show(await installPreparedModules(_repository, _store, tasks)),
+      () async => _showInstallResult(
+        await installPreparedModules(_repository, _store, tasks),
+      ),
     );
   }
 
