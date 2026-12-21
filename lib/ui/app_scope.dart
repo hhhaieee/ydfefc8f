@@ -45,6 +45,27 @@ final ValueNotifier<int> recommendYield = ValueNotifier<int>(0);
 /// 放这里避免播放页与推荐页互相导入；全局信号，与设备/iPad 无关。
 final ValueNotifier<int> recommendAdvanceDrama = ValueNotifier<int>(0);
 
+/// 详情页标签点击：请求「在当前站源内按该类别找剧」。
+/// 值 +1 表示一次请求，payload 由 [dramaTagPayload] 承载（source + 标签文本），
+/// 由 AppShell 监听后切首页 → 切源 → 优先选同名分类频道，选不到再站内搜索。
+/// 用两个顶层对象而非自定义类，避免 app_scope 依赖 models.dart 造成循环导入。
+final ValueNotifier<int> dramaTagJump = ValueNotifier<int>(0);
+
+final class DramaTagPayload {
+  String source = '';
+  String tag = '';
+}
+
+final DramaTagPayload dramaTagPayload = DramaTagPayload();
+
+/// 详情页发"按标签找剧"信号。AppShell 监听 [dramaTagJump] 后读取 payload。
+void requestDramaTag(String source, String tag) {
+  dramaTagPayload
+    ..source = source
+    ..tag = tag;
+  dramaTagJump.value++;
+}
+
 bool get desktopPlatform => switch (defaultTargetPlatform) {
   TargetPlatform.windows ||
   TargetPlatform.macOS ||

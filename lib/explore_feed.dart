@@ -80,6 +80,28 @@ class ExploreFeed extends ChangeNotifier {
     if (tab != null) _select(tab);
   }
 
+  /// 详情页点标签后调用：确保已切到 [sourceId] 且分类加载完成，
+  /// 再按标签文本匹配一个分类频道。匹配不到返回 null，由调用方走站内搜索。
+  Future<CatalogCategory?> matchCategoryForTag(
+    String sourceId,
+    String tag,
+  ) async {
+    if (store.source != sourceId) {
+      try {
+        await store.setSource(sourceId);
+      } catch (_) {
+        return null;
+      }
+    }
+    // 切源会经 _storeChanged 重建 _catalog 并异步拉分类。点标签是低频操作，
+    // 这里无条件再等一次分类加载，确保 remote 的 tag 频道已就位再匹配，
+    // 避免缓存 local 分类已 >1 但 remote 频道尚未到位时漏匹配。
+    final catalog = _catalog;
+    if (catalog == null || catalog.source.id != sourceId) return null;
+    await _loadCategories(catalog, force: true);
+    return findCategoryByTag(tabs, tag);
+  }
+
   Future<void> refresh() async {
     final catalog = _catalog;
     if (catalog == null) return;

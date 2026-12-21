@@ -2,6 +2,37 @@ import 'core_bridge.dart';
 import 'models.dart';
 import 'ranking_models.dart';
 
+/// 把标签文本规范化成可与分类名比较的形式：去空白、去 `tag:` 前缀、统一大小写。
+/// 详情页标签（如「奇幻」「奇幻脑洞」）用它去匹配站源分类频道名。
+String normalizeCategoryName(String name) {
+  var text = name.trim();
+  if (text.startsWith(SourceCatalog.topicPrefix)) {
+    text = text.substring(SourceCatalog.topicPrefix.length);
+  }
+  return text.replaceAll(RegExp(r'\s+'), '').toLowerCase();
+}
+
+/// 在给定分类里按规范化名称找第一个匹配项；找不到返回 null。
+/// 先精确匹配，再退化为「分类名包含标签」或「标签包含分类名」，以覆盖
+/// 「奇幻脑洞」这类标签对「奇幻」频道的模糊命中。
+CatalogCategory? findCategoryByTag(
+  Iterable<CatalogCategory> categories,
+  String tag,
+) {
+  final needle = normalizeCategoryName(tag);
+  if (needle.isEmpty) return null;
+  for (final category in categories) {
+    if (normalizeCategoryName(category.name) == needle) return category;
+  }
+  for (final category in categories) {
+    final name = normalizeCategoryName(category.name);
+    if (name.isNotEmpty && (name.contains(needle) || needle.contains(name))) {
+      return category;
+    }
+  }
+  return null;
+}
+
 String categoryName(String name) {
   final compact = name.trim().replaceAll(RegExp(r'\s+'), '');
   return switch (compact) {

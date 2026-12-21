@@ -92,4 +92,30 @@ void main() {
     expect(hongguo.hasMore, isTrue);
     expect(repository.catalogRequests, ['huangdou||剧名|1', 'hongguo||剧名|2']);
   });
+
+  group('findCategoryByTag（详情页标签 → 分类频道）', () {
+    const categories = [
+      CatalogCategory.all,
+      CatalogCategory('short_play', '真人剧'),
+      CatalogCategory('tag:cate_96', '甜宠'),
+      CatalogCategory('tag:cate_1', '都市'),
+      CatalogCategory('tag:cate_7', '奇幻'),
+    ];
+
+    test('精确匹配同名分类（忽略 tag: 前缀与空白大小写）', () {
+      expect(findCategoryByTag(categories, '奇幻')?.id, 'tag:cate_7');
+      expect(findCategoryByTag(categories, ' 都 市 ')?.id, 'tag:cate_1');
+      expect(findCategoryByTag(categories, '甜宠')?.id, 'tag:cate_96');
+    });
+
+    test('细分标签退化为包含匹配', () {
+      expect(findCategoryByTag(categories, '奇幻脑洞')?.id, 'tag:cate_7');
+      expect(findCategoryByTag(categories, '超甜宠爱')?.id, 'tag:cate_96');
+    });
+
+    test('匹配不到返回 null（交给搜索兜底）', () {
+      expect(findCategoryByTag(categories, '人性寓言'), isNull);
+      expect(findCategoryByTag(categories, ''), isNull);
+    });
+  });
 }

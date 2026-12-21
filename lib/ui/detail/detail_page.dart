@@ -1130,6 +1130,14 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  /// 点标签：回首页并在该站源内按类别找剧（分类频道优先，找不到再站内搜索）。
+  void _jumpTag(Drama drama, String tag) {
+    final source = drama.source.isNotEmpty ? drama.source : widget.store.source;
+    // 先关掉详情页，让首页露出；跳转由 AppShell 监听信号统一处理。
+    Navigator.of(context).pop();
+    requestDramaTag(source, tag);
+  }
+
   Widget? _tags(Drama drama, _Metrics m) {
     if (drama.tags.isEmpty) return null;
     final colors = Theme.of(context).colorScheme;
@@ -1138,14 +1146,16 @@ class _DetailPageState extends State<DetailPage> {
       runSpacing: 6,
       children: [
         for (final tag in drama.tags.take(12))
-          DecoratedBox(
-            decoration: BoxDecoration(
-              color: colors.surfaceContainerHighest,
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-              child: Text(tag, style: TextStyle(fontSize: m.tag)),
+          Material(
+            color: colors.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(6),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => _jumpTag(drama, tag),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                child: Text(tag, style: TextStyle(fontSize: m.tag)),
+              ),
             ),
           ),
       ],

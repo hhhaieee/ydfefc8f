@@ -151,11 +151,35 @@ class AppShellState extends State<AppShell> {
   void initState() {
     super.initState();
     FocusManager.instance.addListener(_followFocus);
+    dramaTagJump.addListener(_onDramaTagJump);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(offerRestoredModules(context, widget.store));
       runStartupChecks(context, widget.store);
     });
+  }
+
+  /// 详情页点标签：回首页 → 切到该剧站源 → 优先选同名分类频道，
+  /// 匹配不到则打开该站源内按标签词的搜索页。
+  Future<void> _onDramaTagJump() async {
+    final seq = dramaTagJump.value;
+    final source = dramaTagPayload.source;
+    final tag = dramaTagPayload.tag;
+    if (source.isEmpty || tag.isEmpty) return;
+    final feed = _exploreFeed;
+    if (feed == null) return;
+    // 先切回首页；详情页已在发信号处自行 pop。
+    _select(AppTab.explore);
+    final category = await feed.matchCategoryForTag(source, tag);
+    // 期间又发了新的跳转请求，丢弃这次的旧结果。
+    if (seq != dramaTagJump.value || !mounted) return;
+    if (category != null) {
+      feed.select(category.id);
+      return;
+    }
+    // 没有同名分类频道：退化为该站源内按标签词搜索。
+    final site = SourceSite.byId(source);
+    unawaited(openSearch(context, widget.store, site, query: tag));
   }
 
   @override
@@ -184,6 +208,7 @@ class AppShellState extends State<AppShell> {
   @override
   void dispose() {
     FocusManager.instance.removeListener(_followFocus);
+    dramaTagJump.removeListener(_onDramaTagJump);
     for (final node in _tabFocus) {
       node.dispose();
     }
