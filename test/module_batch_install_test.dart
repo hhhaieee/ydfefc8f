@@ -109,9 +109,40 @@ void main() {
     expect(result.failureCount, 1);
     expect(result.entries[0].ok, isTrue);
     expect(result.entries[0].name, '好模块');
-    expect(result.entries[0].detail, 'ok');
+    expect(result.entries[0].id, 'ok');
+    expect(result.entries[0].version, '');
+    expect(result.entries[0].description, '');
+    expect(result.entries[0].adult, isFalse);
     expect(result.entries[1].ok, isFalse);
     expect(result.entries[1].name, '坏模块');
     expect(result.entries[1].detail, contains('接口版本不匹配'));
+    expect(result.entries[1].id, '');
+  });
+
+  test('结构化结果：成功项携带版本/标识/介绍/限制级元信息', () async {
+    final repo = _InstallRepo();
+    final store = await openStore();
+    final tasks = [
+      (
+        label: '限制级模块',
+        prepare: () async => const SourceModule(
+          id: 'ok',
+          name: '限制级模块',
+          token: 'ok',
+          version: '2.0.19',
+          description: '有码排行榜 · TOP250 · 分类齐全',
+          adult: true,
+        ),
+      ),
+    ];
+
+    final result = await installPreparedModulesDetailed(repo, store, tasks);
+
+    expect(result.entries.length, 1);
+    expect(result.entries[0].ok, isTrue);
+    expect(result.entries[0].version, '2.0.19');
+    expect(result.entries[0].id, 'ok');
+    expect(result.entries[0].description, '有码排行榜 · TOP250 · 分类齐全');
+    expect(result.entries[0].adult, isTrue);
   });
 }

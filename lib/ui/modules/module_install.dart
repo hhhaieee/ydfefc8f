@@ -5,7 +5,9 @@ import '../../local_store.dart';
 import '../../models.dart';
 import '../../source_modules.dart';
 import '../app_scope.dart';
+import 'module_card_parts.dart';
 import '../widgets/focus_ring.dart';
+import '../widgets/group_card.dart';
 
 Future<String?> applyModuleInstall(
   AppRepository repository,
@@ -63,8 +65,17 @@ Future<String> installIndexedModules(
   ].join('，');
 }
 
-/// 手动批量安装的单条结果。
-typedef InstallOutcomeEntry = ({String name, String detail, bool ok});
+/// 手动批量安装的单条结果。成功项带模块元信息，供结果面板渲染富卡片；
+/// 失败项用 label 作为名称、detail 承载失败原因。
+typedef InstallOutcomeEntry = ({
+  String name,
+  String detail,
+  bool ok,
+  String id,
+  String version,
+  String description,
+  bool adult,
+});
 
 /// 手动批量安装的结构化结果，供结果面板逐条展示。
 class BatchInstallOutcome {
@@ -96,13 +107,23 @@ Future<BatchInstallOutcome> installPreparedModulesDetailed(
       );
       entries.add((
         name: module.name,
-        detail:
-            warning ??
-            '${module.id}${module.version.isEmpty ? '' : ' · v${module.version}'}',
+        detail: warning ?? '',
         ok: true,
+        id: module.id,
+        version: module.version,
+        description: module.description,
+        adult: module.adult,
       ));
     } catch (failure) {
-      entries.add((name: task.label, detail: '$failure', ok: false));
+      entries.add((
+        name: task.label,
+        detail: '$failure',
+        ok: false,
+        id: '',
+        version: '',
+        description: '',
+        adult: false,
+      ));
     }
   }
   return BatchInstallOutcome(entries);
@@ -137,12 +158,13 @@ Future<String> installPreparedModules(
   ].join('，');
 }
 
-/// 弹出批量安装结果面板：逐条成功/失败，默认约 4 条高度，可下滑看更多，右上角关闭。
+/// 弹出批量安装结果面板：每个模块渲染成与「已安装」一致的富卡片
+/// （限制级提醒、版本/标识、介绍+更多），高度按实际条数贴合不空白，
+/// 超过约 4 条可下滑看更多，右上角关闭。
 Future<void> showBatchInstallResult(
   BuildContext context,
   BatchInstallOutcome result,
 ) async {
-  final colors = Theme.of(context).colorScheme;
   await showDialog<void>(
     context: context,
     builder: (context) => AlertDialog(
@@ -161,35 +183,23 @@ Future<void> showBatchInstallResult(
           ),
         ],
       ),
-      contentPadding: const EdgeInsets.fromLTRB(0, 0, 0, 8),
-      content: SizedBox(
-        width: double.maxFinite,
-        // 每条约 66px，最多显示 4 条；少于 4 条按实际高度贴合，超出可下滑。
-        height: result.entries.isEmpty
-            ? 0
-            : (result.entries.length > 4 ? 4 : result.entries.length) * 66.0,
-        child: ListView.separated(
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          itemCount: result.entries.length,
-          separatorBuilder: (_, _) => const Divider(height: 1),
-          itemBuilder: (context, index) {
-            final entry = result.entries[index];
-            return ListTile(
-              leading: Icon(
-                entry.ok
-                    ? Icons.check_circle_rounded
-                    : Icons.error_outline_rounded,
-                color: entry.ok ? colors.primary : colors.error,
+      contentPadding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      content: result.entries.isEmpty
+          ? const SizedBox.shrink()
+          : ConstrainedBox(
+              // 每卡约 96px：最多撑到 4 卡高度，少于 4 条按内容贴合，超出可下滑。
+              constraints: const BoxConstraints(maxHeight: 4 * 96.0),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  spacing: 8,
+                  children: [
+                    for (final entry in result.entries)
+                      _ResultCard(entry: entry),
+                  ],
+                ),
               ),
-              title: Text(
-                entry.name,
-                style: const TextStyle(fontWeight: FontWeight.w600),
-              ),
-              subtitle: Text(entry.detail),
-            );
-          },
-        ),
-      ),
+            ),
       actions: [
         FocusRing(
           radius: 20,
@@ -202,6 +212,79 @@ Future<void> showBatchInstallResult(
       ],
     ),
   );
+}
+
+/// 结果面板里的单个模块卡片：成功项展示模块元信息，失败项展示失败原因。
+class _ResultCard extends StatelessWidget {
+  const _ResultCard({required this.entry});
+
+  final InstallOutcomeEntry entry;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final meta = theme.textTheme.bodySmall?.copyWith(
+      color: colors.onSurfaceVariant,
+      height: 1.35,
+    );
+    return GroupCard(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 10,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Icon(
+                  entry.ok
+                      ? Icons.check_circle_rounded
+                      : Icons.error_outline_rounded,
+                  color: entry.ok ? colors.primary : colors.error,
+                  size: 20,
+                ),
+              ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    DefaultTextStyle.merge(
+                      style: theme.textTheme.titleMedium?.copyWith(fontSize: 18),
+                      child: ModuleTitle(entry.name, adult: entry.adult),
+                    ),
+                    const SizedBox(height: 1),
+                    if (entry.ok) ...[
+                      Text(
+                        '版本：${entry.version.isEmpty ? '未标注' : entry.version}'
+                        '  ·  标识：${entry.id}',
+                        style: meta,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      if (entry.description.isNotEmpty) ...[
+                        const SizedBox(height: 3),
+                        CompactLine(entry.description),
+                      ],
+                      if (entry.detail.isNotEmpty) ...[
+                        const SizedBox(height: 3),
+                        CompactLine(entry.detail, color: colors.primary),
+                      ],
+                    ] else
+                      Text(
+                        entry.detail,
+                        style: meta?.copyWith(color: colors.error),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 Future<void> offerRestoredModules(
