@@ -4,9 +4,19 @@ on:
   workflow_dispatch:
     inputs:
       ios_runner:
-        description: 'iOS 构建使用的 macOS runner label（某池分配不到机器时可换池重试）'
+        description: 'iOS 构建首选 macOS runner（抢不到机器会自动换下面两个池重试）'
         required: false
         default: 'macos-26'
+        type: string
+      ios_retry_runner_1:
+        description: 'iOS 构建第 1 次换池重试的 runner'
+        required: false
+        default: 'macos-latest'
+        type: string
+      ios_retry_runner_2:
+        description: 'iOS 构建第 2 次换池重试的 runner'
+        required: false
+        default: 'macos-15-intel'
         type: string
 
 permissions:
@@ -103,7 +113,7 @@ jobs:
     # arm64 池 macos-26，避开 macos-15 最拥挤的池子。macos-14 已非有效 label。
     runs-on: ${{ inputs.ios_runner || 'macos-26' }}
     timeout-minutes: 120
-    steps:
+    steps: &ios_steps
       - uses: actions/checkout@v4
       - *setup-python
       - *setup-go
@@ -167,10 +177,32 @@ jobs:
           path: dist/ios/*
           if-no-files-found: error
           retention-days: 14
+          # 多次尝试若都产出同名 artifact，允许覆盖，避免 v4 同名冲突。
+          overwrite: true
+
+  # 自动换池重试：macOS 共享 runner 繁忙时 iOS job 会 runner_id=0、15 分钟后
+  # 被取消（并非代码问题）。每次失败/取消后换一个池重跑，最多重试 2 次。
+  # 三步共用同一份 steps（YAML 锚点 &ios_steps），仅 runs-on 不同。
+  ios-retry-1:
+    needs: [prepare, ios]
+    # prepare 成功且首次 iOS 未成功（失败或取消）才重试；整条 workflow 被取消则不跑。
+    if: ${{ always() && !cancelled() && needs.prepare.result == 'success' && needs.ios.result != 'success' }}
+    runs-on: ${{ inputs.ios_retry_runner_1 || 'macos-latest' }}
+    timeout-minutes: 120
+    steps: *ios_steps
+
+  ios-retry-2:
+    needs: [prepare, ios, ios-retry-1]
+    if: ${{ always() && !cancelled() && needs.prepare.result == 'success' && needs.ios.result != 'success' && needs.ios-retry-1.result != 'success' }}
+    runs-on: ${{ inputs.ios_retry_runner_2 || 'macos-15-intel' }}
+    timeout-minutes: 120
+    steps: *ios_steps
 
 
   release:
-    needs: [checks, prepare, ios]
+    needs: [checks, prepare, ios, ios-retry-1, ios-retry-2]
+    # 三次 iOS 尝试任一成功即可发版；全部失败/取消则跳过，避免空 Release。
+    if: ${{ always() && !cancelled() && needs.checks.result == 'success' && needs.prepare.result == 'success' && (needs.ios.result == 'success' || needs.ios-retry-1.result == 'success' || needs.ios-retry-2.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
