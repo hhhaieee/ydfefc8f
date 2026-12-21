@@ -409,16 +409,13 @@ class _ModulesPageState extends State<ModulesPage>
     }
   }
 
-  void _show(String message, {Duration duration = const Duration(seconds: 4)}) {
+  void _show(String message) {
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(message), duration: duration),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
     }
   }
-
-  void _showInstallResult(String message) =>
-      _show(message, duration: const Duration(seconds: 6));
 
   Future<void> _run(Future<void> Function() work) async {
     if (_busy) return;
@@ -519,7 +516,9 @@ class _ModulesPageState extends State<ModulesPage>
         },
       ));
     }
-    _showInstallResult(await installPreparedModules(_repository, _store, tasks));
+    final result = await installPreparedModulesDetailed(_repository, _store, tasks);
+    if (!mounted) return;
+    await showBatchInstallResult(context, result);
   });
 
   Future<void> _installAddress() async {
@@ -541,11 +540,15 @@ class _ModulesPageState extends State<ModulesPage>
           prepare: () => _repository.prepareModule(url: address),
         ),
     ];
-    await _run(
-      () async => _showInstallResult(
-        await installPreparedModules(_repository, _store, tasks),
-      ),
-    );
+    await _run(() async {
+      final result = await installPreparedModulesDetailed(
+        _repository,
+        _store,
+        tasks,
+      );
+      if (!mounted) return;
+      await showBatchInstallResult(context, result);
+    });
   }
 
   Future<void> _uninstall(SourceModule module) async {

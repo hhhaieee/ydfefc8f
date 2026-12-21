@@ -63,17 +63,28 @@ Future<String> installIndexedModules(
   ].join('，');
 }
 
-/// 手动批量安装：prepare 任务逐个准备、安装，单个失败不影响其余，最后汇总。
-/// label 用于失败提示（本地文件名或下载地址）。
-Future<String> installPreparedModules(
+/// 手动批量安装的单条结果。
+typedef InstallOutcomeEntry = ({String name, String detail, bool ok});
+
+/// 手动批量安装的结构化结果，供结果面板逐条展示。
+class BatchInstallOutcome {
+  BatchInstallOutcome(this.entries);
+
+  final List<InstallOutcomeEntry> entries;
+
+  int get successCount => entries.where((entry) => entry.ok).length;
+  int get failureCount => entries.length - successCount;
+}
+
+/// 手动批量安装：prepare 任务逐个准备、安装，单个失败不影响其余。
+/// label 用于失败提示（本地文件名或下载地址）。返回结构化结果供面板展示。
+Future<BatchInstallOutcome> installPreparedModulesDetailed(
   AppRepository repository,
   LocalStore store,
   List<({String label, Future<SourceModule> Function() prepare})> tasks, {
   bool enable = true,
 }) async {
-  final failures = <String>[];
-  final notices = <String>[];
-  final installed = <String>[];
+  final entries = <InstallOutcomeEntry>[];
   for (final task in tasks) {
     try {
       final module = await task.prepare();
@@ -83,18 +94,114 @@ Future<String> installPreparedModules(
         module,
         enable: enable,
       );
-      if (warning != null) notices.add(warning);
-      installed.add(module.name);
+      entries.add((
+        name: module.name,
+        detail:
+            warning ??
+            '${module.id}${module.version.isEmpty ? '' : ' · v${module.version}'}',
+        ok: true,
+      ));
     } catch (failure) {
-      failures.add('${task.label}：$failure');
+      entries.add((name: task.label, detail: '$failure', ok: false));
     }
   }
+  return BatchInstallOutcome(entries);
+}
+
+/// 手动批量安装：prepare 任务逐个准备、安装，单个失败不影响其余，最后汇总。
+/// label 用于失败提示（本地文件名或下载地址）。返回一句话汇总（兼容文本提示场景）。
+Future<String> installPreparedModules(
+  AppRepository repository,
+  LocalStore store,
+  List<({String label, Future<SourceModule> Function() prepare})> tasks, {
+  bool enable = true,
+}) async {
+  final result = await installPreparedModulesDetailed(
+    repository,
+    store,
+    tasks,
+    enable: enable,
+  );
+  final installed = result.entries
+      .where((entry) => entry.ok)
+      .map((entry) => entry.name)
+      .toList();
+  final failures = result.entries
+      .where((entry) => !entry.ok)
+      .map((entry) => '${entry.name}：${entry.detail}')
+      .toList();
   return [
     if (installed.isNotEmpty)
       '已安装 ${installed.length} 个站源：${installed.join('、')}',
     if (failures.isNotEmpty) '${failures.length} 个失败：${failures.join('；')}',
-    ...notices,
   ].join('，');
+}
+
+/// 弹出批量安装结果面板：逐条成功/失败，默认约 4 条高度，可下滑看更多，右上角关闭。
+Future<void> showBatchInstallResult(
+  BuildContext context,
+  BatchInstallOutcome result,
+) async {
+  final colors = Theme.of(context).colorScheme;
+  await showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      titlePadding: const EdgeInsets.fromLTRB(24, 20, 12, 12),
+      title: Row(
+        children: [
+          Expanded(
+            child: Text(
+              '安装完成：成功 ${result.successCount} 个 · 失败 ${result.failureCount} 个',
+            ),
+          ),
+          IconButton(
+            tooltip: '关闭',
+            icon: const Icon(Icons.close_rounded),
+            onPressed: () => Navigator.pop(context),
+          ),
+        ],
+      ),
+      contentPadding: const EdgeInsets.fromLTRB(0, 0, 0, 8),
+      content: SizedBox(
+        width: double.maxFinite,
+        // 每条约 66px，最多显示 4 条；少于 4 条按实际高度贴合，超出可下滑。
+        height: result.entries.isEmpty
+            ? 0
+            : (result.entries.length > 4 ? 4 : result.entries.length) * 66.0,
+        child: ListView.separated(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          itemCount: result.entries.length,
+          separatorBuilder: (_, _) => const Divider(height: 1),
+          itemBuilder: (context, index) {
+            final entry = result.entries[index];
+            return ListTile(
+              leading: Icon(
+                entry.ok
+                    ? Icons.check_circle_rounded
+                    : Icons.error_outline_rounded,
+                color: entry.ok ? colors.primary : colors.error,
+              ),
+              title: Text(
+                entry.name,
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              subtitle: Text(entry.detail),
+            );
+          },
+        ),
+      ),
+      actions: [
+        FocusRing(
+          radius: 20,
+          child: FilledButton(
+            autofocus: true,
+            onPressed: () => Navigator.pop(context),
+            child: const Text('完成'),
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 Future<void> offerRestoredModules(

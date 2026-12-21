@@ -89,4 +89,29 @@ void main() {
     expect(result, contains('1 个失败'));
     expect(repo.installed, ['ok']);
   });
+
+  test('结构化结果：逐条记录成功/失败及明细', () async {
+    final repo = _InstallRepo();
+    final store = await openStore();
+    final tasks = [
+      (
+        label: '好模块',
+        prepare: () async =>
+            const SourceModule(id: 'ok', name: '好模块', token: 'ok'),
+      ),
+      (label: '坏模块', prepare: () async => throw AppFailure('接口版本不匹配')),
+    ];
+
+    final result = await installPreparedModulesDetailed(repo, store, tasks);
+
+    expect(result.entries.length, 2);
+    expect(result.successCount, 1);
+    expect(result.failureCount, 1);
+    expect(result.entries[0].ok, isTrue);
+    expect(result.entries[0].name, '好模块');
+    expect(result.entries[0].detail, 'ok');
+    expect(result.entries[1].ok, isFalse);
+    expect(result.entries[1].name, '坏模块');
+    expect(result.entries[1].detail, contains('接口版本不匹配'));
+  });
 }
