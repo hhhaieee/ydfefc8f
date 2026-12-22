@@ -237,6 +237,9 @@ func nativeDecodeCover(data []byte) []byte {
 	if image, ok := nativeDecodeTextCover(data); ok {
 		return image
 	}
+	if image, ok := nativeDecodeFruitPieCover(data); ok {
+		return image
+	}
 	encrypted := data
 	if bytes.HasPrefix(encrypted, []byte("Salted__")) && len(encrypted) > 16 {
 		encrypted = encrypted[16:]
@@ -265,6 +268,27 @@ func nativeDecodeCover(data []byte) []byte {
 		return plain
 	}
 	return data
+}
+
+// 水果派（f510b）封面：整图 AES-128-CBC + PKCS#7，密钥/向量取自其客户端
+// （utils/video_decrypt.dart 里的 VideoDecrypt）。解出的图以 JPEG 为主。
+func nativeDecodeFruitPieCover(data []byte) ([]byte, bool) {
+	if len(data) < aes.BlockSize*2 || len(data)%aes.BlockSize != 0 {
+		return nil, false
+	}
+	block, err := aes.NewCipher([]byte("saIZXc4yMvq0Iz56"))
+	if err != nil {
+		return nil, false
+	}
+	plain := make([]byte, len(data))
+	cipher.NewCBCDecrypter(block, []byte("kbJYtBJUECT0oyjo")).CryptBlocks(plain, data)
+	if unpadded, err := Pkcs7Unpad(plain, aes.BlockSize); err == nil {
+		plain = unpadded
+	}
+	if !nativeIsCoverImage(plain) {
+		return nil, false
+	}
+	return plain, true
 }
 
 func nativeDecodeTextCover(data []byte) ([]byte, bool) {
