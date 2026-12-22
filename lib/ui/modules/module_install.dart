@@ -73,6 +73,7 @@ typedef InstallOutcomeEntry = ({
   bool ok,
   String id,
   String version,
+  String previous,
   String description,
   bool adult,
 });
@@ -111,6 +112,7 @@ Future<BatchInstallOutcome> installPreparedModulesDetailed(
         ok: true,
         id: module.id,
         version: module.version,
+        previous: module.installed ? module.previous : '',
         description: module.description,
         adult: module.adult,
       ));
@@ -121,6 +123,7 @@ Future<BatchInstallOutcome> installPreparedModulesDetailed(
         ok: false,
         id: '',
         version: '',
+        previous: '',
         description: '',
         adult: false,
       ));
@@ -256,12 +259,11 @@ class _ResultCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 1),
                     if (entry.ok) ...[
-                      Text(
-                        '版本：${entry.version.isEmpty ? '未标注' : entry.version}'
-                        '  ·  标识：${entry.id}',
+                      VersionLine(
+                        version: entry.version,
+                        previous: entry.previous,
+                        id: entry.id,
                         style: meta,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                       ),
                       if (entry.description.isNotEmpty) ...[
                         const SizedBox(height: 3),

@@ -111,6 +111,7 @@ void main() {
     expect(result.entries[0].name, '好模块');
     expect(result.entries[0].id, 'ok');
     expect(result.entries[0].version, '');
+    expect(result.entries[0].previous, '');
     expect(result.entries[0].description, '');
     expect(result.entries[0].adult, isFalse);
     expect(result.entries[1].ok, isFalse);
@@ -144,5 +145,28 @@ void main() {
     expect(result.entries[0].id, 'ok');
     expect(result.entries[0].description, '有码排行榜 · TOP250 · 分类齐全');
     expect(result.entries[0].adult, isTrue);
+  });
+
+  test('结构化结果：覆盖更新时携带更新前的版本', () async {
+    final repo = _InstallRepo();
+    final store = await openStore();
+    final tasks = [
+      (
+        label: '更新模块',
+        prepare: () async => const SourceModule(
+          id: 'ok',
+          name: '更新模块',
+          token: 'ok',
+          version: '1.0.1',
+          installed: true,
+          previous: '1.0.0',
+        ),
+      ),
+    ];
+
+    final result = await installPreparedModulesDetailed(repo, store, tasks);
+
+    expect(result.entries.single.version, '1.0.1');
+    expect(result.entries.single.previous, '1.0.0');
   });
 }

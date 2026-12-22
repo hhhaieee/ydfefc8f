@@ -1694,6 +1694,7 @@ class _ModuleCard extends StatelessWidget {
     required this.version,
     required this.id,
     required this.body,
+    this.nextVersion,
     this.trailing,
     this.leading = const [],
     this.actions = const [],
@@ -1705,6 +1706,8 @@ class _ModuleCard extends StatelessWidget {
   final String version;
   final String id;
   final List<Widget> body;
+  /// 有新版本可更新时传入新版本号，版本行用红字显示「原版本 → 新版本」。
+  final String? nextVersion;
   final Widget? trailing;
   final List<Widget> leading;
   final List<Widget> actions;
@@ -1736,12 +1739,7 @@ class _ModuleCard extends StatelessWidget {
           child: ModuleTitle(name, adult: adult),
         ),
         const SizedBox(height: 1),
-        Text(
-          '版本：${version.isEmpty ? '未标注' : version}  ·  标识：$id',
-          style: meta,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
+        VersionLine(version: version, id: id, next: nextVersion, style: meta),
         if (body.isNotEmpty) ...[const SizedBox(height: 3), ...body],
       ],
     );
@@ -1926,20 +1924,14 @@ class _InstalledCard extends StatelessWidget {
       name: module.name,
       adult: module.adult,
       version: module.version,
+      nextVersion: update?.version,
       id: module.id,
       dragHandle: dragHandle,
       body: [
         if (module.error.isNotEmpty)
           CompactLine(module.error, color: colors.error)
-        else ...[
-          if (module.description.isNotEmpty)
-            CompactLine(module.description),
-          if (update case final update?)
-            CompactLine(
-              '可更新到 ${update.version}',
-              color: colors.primary,
-            ),
-        ],
+        else if (module.description.isNotEmpty)
+          CompactLine(module.description),
       ],
       trailing: television
           ? null
@@ -2397,8 +2389,11 @@ class _ModuleMenu extends StatelessWidget {
             Text(module.error, style: TextStyle(color: colors.error)),
           if (update case final update?)
             Text(
-              '可更新到 ${update.version}',
-              style: TextStyle(color: colors.primary),
+              '可更新：${module.version.isEmpty ? '未标注' : module.version} → ${update.version}',
+              style: TextStyle(
+                color: colors.error,
+                fontWeight: FontWeight.w700,
+              ),
             ),
         ],
       ),
