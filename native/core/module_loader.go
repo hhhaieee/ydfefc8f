@@ -173,6 +173,7 @@ func (module *jsModule) descriptor() SourceDescriptor {
 		Rankings:          rankings,
 		ID:                module.manifest.ID,
 		Name:              module.manifest.Name,
+		Version:           module.manifest.Version,
 		Description:       module.manifest.Description,
 		AllowEmptyCatalog: module.manifest.AllowEmptyCatalog,
 		ValidCategory:     module.validCategory,

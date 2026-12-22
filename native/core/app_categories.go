@@ -77,8 +77,11 @@ func (engine *nativeEngine) rememberCategories(source, version string, all []Cat
 }
 
 func providerModuleVersion(p Provider) string {
+	if p == nil {
+		return ""
+	}
 	if module, ok := p.(*jsProvider); ok {
 		return module.module.manifest.Version
 	}
-	return ""
+	return p.Descriptor().Version
 }

@@ -15,6 +15,7 @@ import (
 type SourceDescriptor struct {
 	ID                 string
 	Name               string
+	Version            string
 	Description        string
 	Group              string
 	GroupName          string

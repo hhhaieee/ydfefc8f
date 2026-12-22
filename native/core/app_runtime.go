@@ -157,6 +157,7 @@ type nativeEngine struct {
 	catalogStates       map[string]nativeCatalogState
 	categoryOptions     map[string][]Category
 	categoryVersions    map[string]string
+	catalogVersions     map[string]string
 	providerStates      map[string]json.RawMessage
 	providerStatesSaved []byte
 	recommendations     map[string]nativeRecommendationState
@@ -506,6 +507,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 		if !ValidNativeCategory(canonicalProviderSource(input.Source), input.Category) {
 			return nil, errors.New("内容分类无效")
 		}
+		engine.dropStaleCatalog(input.Source)
 		return engine.nativeCached(nativeCatalogKey(input.Source, input.Category)), nil
 	case "categories":
 		items, err := engine.nativeCategories(ctx, input.Source, input.Force)
@@ -576,6 +578,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		return nativeCatalogResult{}, errors.New("内容分类无效")
 	}
 	cacheKey := nativeCatalogKey(source, category)
+	engine.dropStaleCatalog(source)
 	if err := ctx.Err(); err != nil {
 		return nativeCatalogResult{}, err
 	}

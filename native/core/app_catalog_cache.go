@@ -27,6 +27,7 @@ type nativeCatalogDisk struct {
 	States           map[string]nativeCatalogState        `json:"states"`
 	Categories       map[string][]Category                `json:"categories,omitempty"`
 	CategoryVersions map[string]string                    `json:"categoryVersions,omitempty"`
+	CatalogVersions  map[string]string                    `json:"catalogVersions,omitempty"`
 	HongguoApp       json.RawMessage                      `json:"hongguoApp,omitempty"`
 	ProviderStates   map[string]json.RawMessage           `json:"providerStates,omitempty"`
 	Recommendations  map[string]nativeRecommendationState `json:"recommendations,omitempty"`
@@ -119,6 +120,7 @@ func (engine *nativeEngine) loadCatalogCache() {
 		}
 		engine.categoryOptions = disk.Categories
 		engine.categoryVersions = disk.CategoryVersions
+		engine.catalogVersions = disk.CatalogVersions
 		engine.recommendations = make(map[string]nativeRecommendationState)
 		for key, state := range disk.Recommendations {
 			source, genre, current := strings.Cut(key, "|recommendation:")
@@ -162,6 +164,7 @@ func migrateNativeDrama(drama LibraryDrama) LibraryDrama {
 
 func (engine *nativeEngine) nativeCached(source string) nativeCatalogResult {
 	source = canonicalProviderSource(source)
+	engine.dropStaleCatalog(source)
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
 	items := append([]LibraryDrama{}, engine.catalogs[source]...)
@@ -261,9 +264,69 @@ func nativeGenericCategory(category string) bool {
 	return false
 }
 
-func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalogResult) error {
+func (engine *nativeEngine) providerVersion(source string) string {
+	if engine == nil || engine.downloader == nil {
+		return ""
+	}
+	p, ok := engine.downloader.provider(source)
+	if !ok {
+		return ""
+	}
+	return providerModuleVersion(p)
+}
+
+// dropStaleCatalog 在模块升级后清掉该源旧的剧库缓存。
+// 1.0.1 版的「水果派」用番号当 sourceId，1.0.3 改用解说数字编号；如果不清缓存，
+// 旧番号条目会一直混在刷新后的列表尾部，点进去就会报「解说编号无效」。
+func (engine *nativeEngine) dropStaleCatalog(source string) {
+	base, _, _ := strings.Cut(canonicalProviderSource(source), "|")
+	version := engine.providerVersion(base)
+	if base == "" || version == "" {
+		return
+	}
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
+	if engine.catalogVersions[base] == version {
+		return
+	}
+	if engine.catalogVersions == nil {
+		engine.catalogVersions = map[string]string{}
+	}
+	engine.dropCatalogLocked(base)
+	engine.catalogVersions[base] = version
+	_ = engine.writeCatalogDiskLocked()
+}
+
+func (engine *nativeEngine) dropCatalogLocked(base string) {
+	prefix := base + "|"
+	for key := range engine.catalogs {
+		if key == base || strings.HasPrefix(key, prefix) {
+			delete(engine.catalogs, key)
+		}
+	}
+	for key := range engine.catalogStates {
+		if key == base || strings.HasPrefix(key, prefix) {
+			delete(engine.catalogStates, key)
+		}
+	}
+	for key := range engine.recommendations {
+		if key == base || strings.HasPrefix(key, prefix) {
+			delete(engine.recommendations, key)
+		}
+	}
+}
+
+func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalogResult) error {
+	base, _, _ := strings.Cut(source, "|")
+	version := engine.providerVersion(base)
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	if base != "" && version != "" {
+		if engine.catalogVersions == nil {
+			engine.catalogVersions = map[string]string{}
+		}
+		engine.catalogVersions[base] = version
+	}
 	previous := engine.catalogs[source]
 	state := engine.catalogStates[source]
 	var items []LibraryDrama
@@ -326,7 +389,7 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 
 func (engine *nativeEngine) writeCatalogDiskLocked() error {
 	trimNativeCatalogs(engine.catalogs)
-	body, err := json.Marshal(nativeCatalogDisk{Version: 3, Catalogs: engine.catalogs, States: engine.catalogStates, Categories: engine.categoryOptions, CategoryVersions: engine.categoryVersions, Recommendations: engine.recommendations})
+	body, err := json.Marshal(nativeCatalogDisk{Version: 3, Catalogs: engine.catalogs, States: engine.catalogStates, Categories: engine.categoryOptions, CategoryVersions: engine.categoryVersions, CatalogVersions: engine.catalogVersions, Recommendations: engine.recommendations})
 	if err == nil && len(body) > nativeCatalogMaxBytes {
 		err = errNativeCatalogLimit
 	}
