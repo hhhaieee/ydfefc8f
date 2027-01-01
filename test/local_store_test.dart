@@ -472,6 +472,40 @@ void main() {
       expect(restarted.sourceEnabled('hongguo'), isFalse);
     });
 
+    test('dirty source switches are cleaned before export', () async {
+      installSourceFixture();
+      final store = await _open();
+      final settings = _read(store, 'settings.json') as Map<String, dynamic>;
+      settings['sourceSwitches'] = {
+        for (final id in List.generate(120, (index) => 'src$index')) id: true,
+        'BAD/ID': true,
+        'hongguo': 'off',
+      };
+      _file(store, 'settings.json').writeAsStringSync(jsonEncode(settings));
+
+      final restarted = await restartStore(store);
+      final backup = jsonDecode(await restarted.exportBackup()) as Map;
+      final switches = backup['sourceSwitches'] as Map;
+      expect(switches.length, 100);
+      expect(switches.values.every((value) => value is bool), isTrue);
+      expect(switches.keys.every((key) => validSourceId(key as String)), isTrue);
+    });
+
+    test('restore sanitizes dirty source switches instead of failing', () async {
+      installSourceFixture();
+      final store = await _open();
+      final backup = jsonDecode(await store.exportBackup()) as Map;
+      backup['sourceSwitches'] = {
+        'BAD/ID': true,
+        'hongguo': 'off',
+        'valid_src': false,
+      };
+      await store.importBackup(jsonEncode(backup));
+
+      final settings = _read(store, 'settings.json') as Map<String, dynamic>;
+      expect(settings['sourceSwitches'], {'valid_src': false});
+    });
+
     test(
       'the admin source order sorts sources and survives a round trip',
       () async {
@@ -621,10 +655,6 @@ void main() {
       ('a non-boolean setting', (data) => data['checkUpdates'] = 'yes'),
       ('a malformed module list', (data) => data['modules'] = ['../x']),
       ('a malformed source order', (data) => data['sourceOrder'] = ['../x']),
-      (
-        'a non-boolean source switch',
-        (data) => data['sourceSwitches'] = {'hongguo': 'off'},
-      ),
       (
         'a profile id with a path',
         (data) => (data['profiles'] as List).add({

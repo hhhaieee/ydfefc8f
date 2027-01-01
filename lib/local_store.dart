@@ -74,6 +74,23 @@ const String defaultProxyPingTarget = 'https://www.google.com';
 List<Object?> _list(Object? value) => value is List ? value : const [];
 Map<String, Object?> _map(Object? value) =>
     value is Map ? Map<String, Object?>.from(value) : {};
+
+/// 只保留合法的站源开关：键需符合站源 ID 规则、值为 bool、最多 100 项。
+/// 旧版迁移、历史恢复或长期安装模块可能留下脏数据，统一在加载、读写和
+/// 备份导出/恢复时清洗，避免非法开关阻断整个备份流程。
+Map<String, bool> _sanitizeSourceSwitches(Object? value) {
+  if (value is! Map) return {};
+  final result = <String, bool>{};
+  for (final entry in value.entries) {
+    if (result.length >= 100) break;
+    if (entry.key is String &&
+        validSourceId(entry.key as String) &&
+        entry.value is bool) {
+      result[entry.key as String] = entry.value as bool;
+    }
+  }
+  return result;
+}
 Iterable<Map<String, dynamic>> _rows(Object? value) =>
     _list(value).whereType<Map>().map(Map<String, dynamic>.from);
 
@@ -134,6 +151,20 @@ class LocalStore extends ChangeNotifier {
       return;
     }
     _settings = await _readMap(_settingsFile);
+    // 清洗历史遗留的非法站源开关，避免导出备份时被 validateBackup 拒绝。
+    final rawSwitches = _settings['sourceSwitches'];
+    final cleanSwitches = _sanitizeSourceSwitches(rawSwitches);
+    final rawMap = rawSwitches is Map ? rawSwitches : const <Object?, Object?>{};
+    if (rawMap.length != cleanSwitches.length ||
+        cleanSwitches.entries.any((entry) => rawMap[entry.key] != entry.value)) {
+      final migrated = {..._settings, 'sourceSwitches': cleanSwitches};
+      _settings = migrated;
+      try {
+        await _write(_settingsFile, migrated);
+      } catch (_) {
+        // 写盘失败不影响本次内存中的清洗结果。
+      }
+    }
     // 旧版永久解锁标记迁移：旧数据只有 bool true，无法区分来源，
     // 升级后按“从现在起 30 天”处理，避免老用户升级当天被直接判过期。
     if (_settings['baibaoUnlocked'] == true &&
@@ -563,7 +594,7 @@ class LocalStore extends ChangeNotifier {
     return _queue(() async {
       _requireAdmin();
       if (epoch != _epoch) throw StateError(tr('当前用户已变更，请重试'));
-      final switches = {..._map(_settings['sourceSwitches'])};
+      final switches = _sanitizeSourceSwitches(_settings['sourceSwitches']);
       for (final id in ids) {
         switches[id] = enabled;
       }
@@ -586,14 +617,15 @@ class LocalStore extends ChangeNotifier {
   }
 
   Future<void> setSourceEnabled(String source, bool enabled) {
-    if (!SourceSite.isAvailable(source)) {
+    if (!validSourceId(source) || !SourceSite.isAvailable(source)) {
       return Future.error(StateError(tr('站源无效')));
     }
     final epoch = _epoch;
     return _queue(() async {
       _requireAdmin();
       if (epoch != _epoch) throw StateError(tr('当前用户已变更，请重试'));
-      final switches = {..._map(_settings['sourceSwitches']), source: enabled};
+      final switches = _sanitizeSourceSwitches(_settings['sourceSwitches']);
+      switches[source] = enabled;
       final settings = <String, Object?>{
         ..._settings,
         'sourceSwitches': switches,
@@ -1981,7 +2013,7 @@ class LocalStore extends ChangeNotifier {
       'startupTab': startupTab,
       'feedPreheat': feedPreheat,
       'feedPreheatDepth': feedPreheatDepth,
-      'sourceSwitches': _map(_settings['sourceSwitches']),
+      'sourceSwitches': _sanitizeSourceSwitches(_settings['sourceSwitches']),
       'sourceOrder': sourceOrder,
       'modules': modules.where(validSourceId).toSet().toList(),
       'libraries': libraries,
@@ -2040,18 +2072,10 @@ class LocalStore extends ChangeNotifier {
     )) {
       throw FormatException(tr('备份设置无效'));
     }
-    if (data['sourceSwitches'] case final Object switches) {
-      if (switches is! Map ||
-          switches.length > 100 ||
-          switches.entries.any(
-            (entry) =>
-                entry.key is! String ||
-                !validSourceId(entry.key as String) ||
-                entry.value is! bool,
-          )) {
-        throw FormatException(tr('备份站源设置无效'));
-      }
-    }
+    // 站源开关只用于内存中的开关查表，不参与文件路径构造；
+    // 历史备份/本机残留可能存在非法键、非布尔值或超过 100 项，
+    // 直接清洗比整份备份拒绝更稳妥，避免用户无法导出或恢复。
+    data['sourceSwitches'] = _sanitizeSourceSwitches(data['sourceSwitches']);
     if (data['sourceOrder'] case final Object order) {
       if (order is! List ||
           order.length > 100 ||
@@ -2141,7 +2165,7 @@ class LocalStore extends ChangeNotifier {
         if (_feedPreheatDepths.contains(data['feedPreheatDepth']))
           'feedPreheatDepth': data['feedPreheatDepth'],
         if (data['sourceSwitches'] case final Map switches)
-          'sourceSwitches': switches,
+          'sourceSwitches': _sanitizeSourceSwitches(switches),
         if (data['sourceOrder'] case final List order) 'sourceOrder': order,
         if (data['blurCoversLaunch'] case final String mode)
           'blurCoversLaunch': mode
